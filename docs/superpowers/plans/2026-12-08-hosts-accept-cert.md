@@ -12,12 +12,13 @@
 
 - 配置项名是 `hosts_accept_cert`，布尔值，默认 `false`。YAML 缺项或 null 读成 `false`，启动不改写已有文件。非布尔的启动错误是 `hosts_accept_cert must be a boolean`。
 - 只有开关打开，并且这次 URL 域名被当前 Hosts 表改写成 IP，解密路径才跳过证书校验。IP 字面量不会被 Hosts 改写。
+- 接受证书传输拨号时再查当前 Hosts 表。映射还在就拨当前 IP。映射不在就返回 `errAcceptUnmapped`，不拨原始域名。客户端看到的仍是现在的 `502` 和 `Bad Gateway` 正文。
 - SNI 与现在的解密路径相同：客户端没给 SNI，或 SNI 就是拨号主机时，发送 URL 里的原域名；客户端给了另一个名字时，发送那个名字。HTTP `Host` 仍是原来的域名。
 - 对端证书可以是自签、过期，或签给别的名字。
 - 没有命令行覆盖。运行时的值与文件一致。
 - `PUT /api/hosts/accept-cert` 的请求体只有 `hosts_accept_cert`。成功返回 `{file, runtime}`。缺少或 null 返回 400「配置缺少字段」。非布尔返回 400「接受目标证书必须是布尔值」。其它字段返回 400「配置含有未知字段」。拒绝时文件和代理保持原样。
 - `PUT /api/config` 必须带上 `hosts_accept_cert`。缺字段返回「配置缺少字段」。类型不对返回「接受目标证书必须是布尔值」。
-- 界面文案是「接受目标证书」，首页 Hosts 行和 Hosts 页顶部各一处。设置页不增加控件。
+- 界面按钮文案是「接受目标证书：开」或「接受目标证书：关」，并带 `aria-pressed`。首页 Hosts 行和 Hosts 页顶部各一处。设置页不增加控件。首页和 Hosts 页各自显示这次切换的错误，不写进抓包开关的错误。配置还没读到时，两处按钮都禁用。
 - 主传输不打开 `InsecureSkipVerify`。接受证书传输的 ALPN 是 `h2` 再 `http/1.1`。共用的那条空闲上限是总 128、每主机 6，空闲保留 90 秒，握手超时 10 秒。SNI 不同的缓存最多 32 组，键是拨号地址加 SNI，每组空闲总上限和每主机上限都是 6。
 - 所有接受证书传输共用一份容量 128 的会话缓存。主传输和校验用的 SNI 传输继续用原来的那份，两份互不混用。
 - 开关变化时关掉接受证书传输上的空闲连接。`SetHosts` 继续关掉原有传输的空闲连接，并关掉接受证书传输的空闲连接。`Proxy.Close` 也关掉后者。已经在传的请求继续走完。
@@ -339,12 +340,13 @@ EOF
 - Test: `internal/proxy/accept_cert_test.go`
 
 **Interfaces:**
-- Consumes: `buildTransport`、`baseTLS`、`hostsLookup`、`roundTrip`、`dialContext`
+- Consumes: `buildTransport`、`baseTLS`、`hostsLookup`、`roundTrip`、`dialContext`、`isSelfAddr`
 - Produces:
   - `func (p *Proxy) SetHostsAcceptCert(on bool)`
   - 值没变时直接返回；变了就更新字段，并关掉接受证书传输上的空闲连接
   - `func (p *Proxy) acceptUpstream() *http.Transport`
-  - `roundTrip` 在开关打开且 URL 域名被 Hosts 改写、客户端 SNI 为空或等于拨号主机时，返回 `acceptUpstream()`
+  - `func (p *Proxy) dialAccept(ctx context.Context, network, addr string) (net.Conn, error)`
+  - `roundTrip` 在开关打开且 URL 域名被 Hosts 改写、客户端 SNI 为空或等于拨号主机时，返回 `acceptUpstream()`。该传输的 `DialContext` 是 `dialAccept`，不是 `dialContext`
 
 - [ ] **Step 1: Write the failing test**
 
@@ -446,7 +448,7 @@ func TestHostsAcceptCertOnServesMappedHTTPS(t *testing.T) {
 }
 ```
 
-同文件再放 `mitmHTTP1`，以及 HTTP/2 和未改写主机两个测试：
+同文件再放 `mitmHTTP1`，以及 HTTP/2、未改写主机、拨号失去映射三个测试：
 
 ```go
 func mitmHTTP1(t *testing.T, proxyAddr, target, serverName string, pool *x509.CertPool) (*http.Response, error) {
@@ -466,7 +468,14 @@ func mitmHTTP1(t *testing.T, proxyAddr, target, serverName string, pool *x509.Ce
 }
 
 func TestHostsAcceptCertOnHTTP2(t *testing.T) {
-	srv, _ := http1TLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	var gotSNI string
+	srv := newH2TLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor != 2 {
+			t.Errorf("upstream proto %s, want HTTP/2", r.Proto)
+		}
+		if r.TLS != nil {
+			gotSNI = r.TLS.ServerName
+		}
 		_, _ = io.WriteString(w, "secret")
 	}))
 	_, port, err := net.SplitHostPort(srv.Listener.Addr().String())
@@ -504,9 +513,12 @@ func TestHostsAcceptCertOnHTTP2(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || string(body) != "secret" {
 		t.Fatalf("%d %q", resp.StatusCode, body)
 	}
+	if gotSNI != "api.test" {
+		t.Fatalf("SNI = %q", gotSNI)
+	}
 	f := waitUpdatedFlow(t, sink)
-	if f.HTTPVersion != "2" {
-		t.Fatalf("version %q", f.HTTPVersion)
+	if f.HTTPVersion != "2" || string(f.RespBody) != "secret" || f.Error != "" {
+		t.Fatalf("%+v", f)
 	}
 }
 
@@ -537,9 +549,48 @@ func TestHostsAcceptCertIgnoresUnmappedHost(t *testing.T) {
 		t.Fatal("missing upstream error")
 	}
 }
+
+func TestDialAcceptRequiresCurrentMapping(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	_, port, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := New("127.0.0.1:0", nil, 1024, nil)
+	p.SetHosts("测试", mustHostsTable(t, "127.0.0.1 api.test\n"))
+	conn, err := p.dialAccept(context.Background(), "tcp", "api.test:"+port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+	if err := ln.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	accepted, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = accepted.Close()
+	p.SetHosts("空", mustHostsTable(t, ""))
+	if _, err := p.dialAccept(context.Background(), "tcp", "api.test:"+port); !errors.Is(err, errAcceptUnmapped) {
+		t.Fatalf("%v", err)
+	}
+	if err := ln.SetDeadline(time.Now().Add(200 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	extra, err := ln.Accept()
+	if err == nil {
+		_ = extra.Close()
+		t.Fatal("dialed after the mapping was removed")
+	}
+}
 ```
 
-`accept_cert_test.go` 需要导入 `crypto/x509`、`net/url` 和 `golang.org/x/net/http2`。
+`accept_cert_test.go` 需要导入 `context`、`crypto/x509`、`errors`、`net/url`、`time` 和 `golang.org/x/net/http2`。
 
 - [ ] **Step 2: Run test to verify it fails**
 
@@ -584,8 +635,29 @@ func (p *Proxy) acceptSessionCache() tls.ClientSessionCache {
 func (p *Proxy) buildAcceptTransport(base *tls.Config, maxIdle, perHost int) *http.Transport {
 	tr := p.buildTransport(base, maxIdle, perHost)
 	tr.TLSClientConfig.InsecureSkipVerify = true
+	// buildTransport 已写上校验用的会话缓存。这里必须换成接受证书的缓存，两份不能混用。
 	tr.TLSClientConfig.ClientSessionCache = p.acceptSessionCache()
+	tr.DialContext = p.dialAccept
 	return tr
+}
+
+var errAcceptUnmapped = errors.New("hosts accept-cert mapping is gone")
+
+func (p *Proxy) dialAccept(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	ip, _, ok := p.hostsLookup(host)
+	if !ok {
+		return nil, errAcceptUnmapped
+	}
+	target := net.JoinHostPort(ip.String(), port)
+	if p.isSelfAddr(target) {
+		return nil, errSelfProxy
+	}
+	d := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+	return d.DialContext(ctx, network, target)
 }
 
 func (p *Proxy) acceptUpstream() *http.Transport {
@@ -675,7 +747,7 @@ EOF
    - 抓包关闭：`capture.Compile(false, "all", "decrypt", nil)`，开关打开，Hosts 改写 `api.test`。客户端 `tls.Config` 只有 `ServerName: "api.test"`，不放行校验。`dialMITM` 返回握手错误。`sink.counts()` 是 `(0, 0)`。
    - 抓包开启但走隧道：`capture.Compile(true, "none", "tunnel", nil)`，其余相同，握手失败，计数仍是 `(0, 0)`。
 
-3. `TestHostsAcceptCertToggleDropsUnverifiedConn`：开关先打开，HTTP/1.1 请求成功，`countingListener` 接受次数是 1。再 `SetHostsAcceptCert(false)`，下一条 GET 得到 502。接受次数是 2。
+3. `TestHostsAcceptCertToggleDropsUnverifiedConn`：开关先打开，HTTP/1.1 请求成功，`countingListener` 接受次数是 1。再 `SetHostsAcceptCert(false)`，下一条 GET 得到 502。然后重新 `SetHostsAcceptCert(true)`，再成功一次。接受次数必须是 3。只看到「关掉之后 502、接受次数变成 2」不够：校验路径本来就会新拨一条连接，空闲的未校验连接可以还留着。关了再开之后若仍复用那条空闲连接，接受次数会停在 2。
 
 4. `TestSetHostsAcceptCertFollowsNewIP`：先 `net.Listen("tcp", "127.0.0.1:0")`，用 `httptest.NewUnstartedServer` 挂上这个 listener 后 `StartTLS`，处理函数写 `A`。从地址取出端口，再 `net.Listen("tcp", "127.0.0.2:"+port)`；失败就 `t.Skip`。第二个服务器同样 `StartTLS`，写 `B`。代理 `UpstreamTLS` 为空配置，`SetHostsAcceptCert(true)`。Hosts 先是 `127.0.0.1 api.test`，`mitmHTTP1` 到 `api.test:<port>` 的正文是 `A`。然后 `SetHosts("b", mustHostsTable(t, "127.0.0.2 api.test\n"))`，再请求一次，正文是 `B`。
 
@@ -720,7 +792,7 @@ func (p *Proxy) acceptSNITransport(dialHost, sniHost string) *http.Transport {
 	base.ServerName = sniHost
 	tr := p.buildAcceptTransport(base, maxIdleConnsPerHost, maxIdleConnsPerHost)
 	tr.DialTLSContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
-		raw, err := p.dialContext(ctx, network, dialHost)
+		raw, err := p.dialAccept(ctx, network, dialHost)
 		if err != nil {
 			return nil, err
 		}
@@ -811,6 +883,8 @@ EOF
 - 正文 `{"hosts_accept_cert":true,"theme":"light"}` 返回「配置含有未知字段」。
 - 上述四个失败之后，再读磁盘，YAML 与失败前相同。
 - `PUT /api/config` 用一份其它字段合法、但没有 `hosts_accept_cert` 的 JSON，返回「配置缺少字段」，磁盘不变。
+- `PUT /api/config` 的 `hosts_accept_cert` 是字符串时，返回「接受目标证书必须是布尔值」，磁盘不变。
+- 测试服务器要带上 `proxy.New` 并用 `SetProxy` 装上。`PUT /api/hosts/accept-cert` 写成 `true` 之后，用 `reflect` 读代理未导出字段 `hostsAcceptCert`，必须是 `true`；再写成 `false` 之后必须是 `false`。另一份合法且 `hosts_accept_cert` 为 `true` 的 `PUT /api/config` 之后，同一字段也必须是 `true`。只看响应里的 `file` 和 `runtime` 不够，漏掉 `applySaved` 时会话仍然是对的。
 
 - [ ] **Step 2: Run test to verify it fails**
 
@@ -911,7 +985,7 @@ export async function putHostsAcceptCert(hostsAcceptCert: boolean): Promise<Conf
 }
 ```
 
-`App.tsx` 增加 `onToggleAccept`，结构与 `onToggle` 相同，调用 `putHostsAcceptCert(!(snapshot?.file.hosts_accept_cert ?? false))`。错误仍写入 `toggleError`。
+`App.tsx` 增加 `acceptError` 状态和 `onToggleAccept`。结构与 `onToggle` 相同，调用 `putHostsAcceptCert(!(snapshot?.file.hosts_accept_cert ?? false))`。成功时清空 `acceptError`，失败时只写入 `acceptError`，不要写入 `toggleError`。`toggleError` 继续只表示抓包开关的错误。
 
 `HomePane` 增加可选属性 `onToggleAccept: () => void`。Hosts 那一行的「管理」按钮旁增加：
 
@@ -927,7 +1001,9 @@ export async function putHostsAcceptCert(hostsAcceptCert: boolean): Promise<Conf
 </button>
 ```
 
-`HostsPane` 增加属性 `acceptCert: boolean` 和 `onToggleAccept: () => void`。在 `.hosts-head` 里「新建配置」按钮之前放同一个按钮，`disabled={locked}`，`aria-pressed={acceptCert}`，文案用 `acceptCert` 决定开或关。`App` 传入 `acceptCert={snapshot?.file.hosts_accept_cert ?? false}`。
+`HomePane` 增加 `acceptError: string`，`App` 传入 `acceptError={acceptError}`。`captureError` 那段下面，若 `acceptError` 非空就再渲染一段 `<p className="notice">{acceptError}</p>`。
+
+`HostsPane` 增加属性 `acceptCert: boolean`、`acceptReady: boolean`、`acceptError: string` 和 `onToggleAccept: () => void`。在 `.hosts-head` 里「新建配置」按钮之前放同一个按钮，`disabled={locked || !acceptReady}`，`aria-pressed={acceptCert}`，文案用 `acceptCert` 决定开或关。`.hosts-head` 后面、现有错误提示之前，若 `acceptError` 非空就渲染 `<p className="notice">{acceptError}</p>`。`App` 传入 `acceptCert={snapshot?.file.hosts_accept_cert ?? false}`、`acceptReady={snapshot != null}` 和 `acceptError={acceptError}`。配置还没读到时按钮保持禁用，避免按「关」把开关打开。
 
 设置页继续 `...snapshot.file`，因此整份保存会带上这个字段。不要在设置页加控件。
 
