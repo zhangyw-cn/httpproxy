@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { captureActionLabel, rulesMark } from '../capture'
 import type { ConfigSnapshot, Filters, Flow, FlowSummary } from '../types'
 import CaptureRules from './CaptureRules'
@@ -56,6 +56,16 @@ export default function CapturePane({
   const [rulesOpen, setRulesOpen] = useState(false)
   const capture = snapshot?.file.capture
   const rulesButtonRef = useRef<HTMLButtonElement>(null)
+  const rulesWereOpen = useRef(false)
+  useEffect(() => {
+    if (rulesOpen) {
+      rulesWereOpen.current = true
+      return
+    }
+    if (!rulesWereOpen.current) return
+    rulesWereOpen.current = false
+    rulesButtonRef.current?.focus()
+  }, [rulesOpen])
   const mark = rulesMark(snapshot?.file ?? null, loadError)
   const menuClass = ['rules-menu', mark.active ? 'active' : '', rulesOpen ? 'rules-open' : ''].filter(Boolean).join(' ')
 
@@ -87,16 +97,6 @@ export default function CapturePane({
                 if (snapshot != null) setRulesOpen(true)
               }}
             />
-            {rulesOpen && snapshot ? (
-              <CaptureRules
-                snapshot={snapshot}
-                writeLocked={captureBusy}
-                beginWrite={beginWrite}
-                endWrite={endWrite}
-                onSaved={onSaved}
-                onClose={() => setRulesOpen(false)}
-              />
-            ) : null}
           </div>
         </div>
       </div>
@@ -117,6 +117,16 @@ export default function CapturePane({
           <FlowDetail flow={detail} loading={loading} dock={dock} onToggleDock={onToggleDock} />
         </div>
       </main>
+      {rulesOpen && snapshot ? (
+        <CaptureRules
+          snapshot={snapshot}
+          writeLocked={captureBusy}
+          beginWrite={beginWrite}
+          endWrite={endWrite}
+          onSaved={onSaved}
+          onClose={() => setRulesOpen(false)}
+        />
+      ) : null}
     </div>
   )
 }
