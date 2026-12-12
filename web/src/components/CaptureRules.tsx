@@ -23,6 +23,7 @@ export default function CaptureRules({ snapshot, writeLocked, beginWrite, endWri
   const hostsId = useId()
   const hostsRef = useRef<HTMLTextAreaElement>(null)
   const dialogRef = useRef<HTMLFormElement>(null)
+  const wasLocked = useRef(false)
   const locked = saving || writeLocked
   const issues = hostRuleIssues(hostsText)
   const count = captureRulesPayload(empty, httpsMode, hostsText).capture_hosts.length
@@ -56,7 +57,11 @@ export default function CaptureRules({ snapshot, writeLocked, beginWrite, endWri
       const root = dialogRef.current
       if (!root) return
       const items = [...root.querySelectorAll<HTMLElement>('button:not([disabled]), textarea:not([disabled])')]
-      if (items.length === 0) return
+      if (items.length === 0) {
+        event.preventDefault()
+        root.focus()
+        return
+      }
       const first = items[0]
       const last = items[items.length - 1]
       const active = document.activeElement
@@ -71,6 +76,15 @@ export default function CaptureRules({ snapshot, writeLocked, beginWrite, endWri
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
   }, [])
+
+  useEffect(() => {
+    if (locked) {
+      dialogRef.current?.focus()
+    } else if (wasLocked.current) {
+      hostsRef.current?.focus()
+    }
+    wasLocked.current = locked
+  }, [locked])
 
   const editEmpty = (value: 'all' | 'none') => {
     setEmpty(value)
@@ -115,6 +129,7 @@ export default function CaptureRules({ snapshot, writeLocked, beginWrite, endWri
         role="dialog"
         aria-modal="true"
         aria-label="抓包规则"
+        tabIndex={-1}
         onSubmit={(event) => void onSubmit(event)}
       >
         <h2>抓包规则</h2>
