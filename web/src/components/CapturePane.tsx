@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { captureActionLabel } from '../capture'
+import { useRef, useState } from 'react'
+import { captureActionLabel, rulesMark } from '../capture'
 import type { ConfigSnapshot, Filters, Flow, FlowSummary } from '../types'
 import CaptureRules from './CaptureRules'
 import ColumnPicker from './ColumnPicker'
@@ -55,6 +55,9 @@ export default function CapturePane({
 }: Props) {
   const [rulesOpen, setRulesOpen] = useState(false)
   const capture = snapshot?.file.capture
+  const rulesButtonRef = useRef<HTMLButtonElement>(null)
+  const mark = rulesMark(snapshot?.file ?? null, loadError)
+  const menuClass = ['rules-menu', mark.active ? 'active' : '', rulesOpen ? 'rules-open' : ''].filter(Boolean).join(' ')
 
   return (
     <div className="capture">
@@ -73,17 +76,17 @@ export default function CapturePane({
         </button>
         {captureError ? <span className="toolbar-error">{captureError}</span> : null}
         <div className="capture-toolbar-actions">
-          <div className="rules-menu">
-            <button
-              className="btn"
-              type="button"
-              disabled={captureBusy || snapshot == null}
-              aria-haspopup="dialog"
-              aria-expanded={rulesOpen}
-              onClick={() => setRulesOpen(true)}
-            >
-              规则
-            </button>
+          <div className={menuClass}>
+            <RulesMark
+              ref={rulesButtonRef}
+              file={snapshot?.file ?? null}
+              failed={loadError}
+              writeLocked={captureBusy}
+              open={rulesOpen}
+              onOpen={() => {
+                if (snapshot != null) setRulesOpen(true)
+              }}
+            />
             {rulesOpen && snapshot ? (
               <CaptureRules
                 snapshot={snapshot}
@@ -104,7 +107,6 @@ export default function CapturePane({
         <div className="filterbar-main">
           <FilterBar filters={filters} onChange={onFilters} />
         </div>
-        <RulesMark file={snapshot?.file ?? null} failed={loadError} />
         <ColumnPicker visible={visible} onChange={onVisible} />
       </div>
       <main className={dock === 'right' ? 'workspace dock-right' : 'workspace dock-bottom'}>
