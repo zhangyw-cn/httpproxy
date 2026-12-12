@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { captureActionLabel, captureRulesPayload, rulesMark } from './src/capture.ts'
+import { captureActionLabel, captureRulesDirty, captureRulesPayload, hostRuleIssues, rulesMark } from './src/capture.ts'
 import type { ConfigValues } from './src/types.ts'
 
 const file: ConfigValues = {
@@ -84,5 +84,89 @@ describe('captureRulesPayload', () => {
     const got = captureRulesPayload('all', 'decrypt', '   ')
     assert.deepEqual(got, { capture_empty: 'all', capture_https: 'decrypt', capture_hosts: [] })
     assert.deepEqual(Object.keys(got).sort(), ['capture_empty', 'capture_hosts', 'capture_https'])
+  })
+})
+
+describe('hostRuleIssues', () => {
+  it('accepts empty text and blank lines', () => {
+    assert.deepEqual(hostRuleIssues(''), [])
+    assert.deepEqual(hostRuleIssues(' \n\t\n'), [])
+  })
+
+  it('accepts a wildcard, a port, and a bracketed IPv6', () => {
+    assert.deepEqual(hostRuleIssues('*.example.com'), [])
+    assert.deepEqual(hostRuleIssues('example.com:8443'), [])
+    assert.deepEqual(hostRuleIssues('[::1]:443'), [])
+  })
+
+  it('treats a missing port and an explicit port as different rules', () => {
+    assert.deepEqual(hostRuleIssues('example.com\nexample.com:443'), [])
+  })
+
+  it('rejects a bare star, a scheme, a path, and a zero-padded port', () => {
+    assert.deepEqual(hostRuleIssues('*'), ['第 1 行：主机规则不合法'])
+    assert.deepEqual(hostRuleIssues('https://example.com'), ['第 1 行：主机规则不合法'])
+    assert.deepEqual(hostRuleIssues('example.com/a'), ['第 1 行：主机规则不合法'])
+    assert.deepEqual(hostRuleIssues('example.com:0443'), ['第 1 行：主机规则不合法'])
+  })
+
+  it('flags the later case-insensitive duplicate, including surrounding spaces', () => {
+    assert.deepEqual(hostRuleIssues('Example.com\nexample.com'), ['第 2 行：主机规则重复'])
+    assert.deepEqual(hostRuleIssues('*.Example.com\n*.example.com'), ['第 2 行：主机规则重复'])
+    assert.deepEqual(hostRuleIssues('example.com\n example.com '), ['第 2 行：主机规则重复'])
+  })
+
+  it('counts a blank line in the line number', () => {
+    assert.deepEqual(hostRuleIssues('example.com\n\nexample.com'), ['第 3 行：主机规则重复'])
+  })
+
+  it('treats bracketed IPv6 spellings of the same address as duplicates', () => {
+    assert.deepEqual(hostRuleIssues('[::1]\n[0:0:0:0:0:0:0:1]'), ['第 2 行：主机规则重复'])
+    assert.deepEqual(hostRuleIssues('[::ffff:127.0.0.1]\n127.0.0.1'), ['第 2 行：主机规则重复'])
+  })
+
+  it('rejects an unbracketed IPv6 line instead of calling it a duplicate', () => {
+    assert.deepEqual(hostRuleIssues('[::1]\n0:0:0:0:0:0:0:1'), ['第 2 行：主机规则不合法'])
+  })
+
+  it('does not call two invalid lines duplicates', () => {
+    assert.deepEqual(hostRuleIssues('*\n*'), ['第 1 行：主机规则不合法', '第 2 行：主机规则不合法'])
+  })
+
+  it('reports only the length error when the trimmed line exceeds 253 bytes', () => {
+    assert.deepEqual(hostRuleIssues('a'.repeat(254)), ['第 1 行：主机规则不能超过 253 个字符'])
+  })
+
+  it('reports the 100-rule limit once when every line is otherwise valid', () => {
+    const text = Array.from({ length: 101 }, (_, i) => `h${i}.example.com`).join('\n')
+    assert.deepEqual(hostRuleIssues(text), ['主机规则最多 100 条'])
+  })
+})
+
+describe('captureRulesDirty', () => {
+  const saved = {
+    capture_empty: 'all' as const,
+    capture_https: 'decrypt' as const,
+    capture_hosts: ['Example.com', 'a.test'],
+  }
+
+  it('ignores blank lines and surrounding spaces', () => {
+    assert.equal(captureRulesDirty(
+      { capture_empty: 'all', capture_https: 'decrypt', capture_hosts: ['example.com'] },
+      'all',
+      'decrypt',
+      ' example.com \n\n',
+    ), false)
+  })
+
+  it('sees a mode change, a case change, and a reordering as edits', () => {
+    assert.equal(captureRulesDirty(saved, 'none', 'decrypt', 'Example.com\na.test'), true)
+    assert.equal(captureRulesDirty(saved, 'all', 'tunnel', 'Example.com\na.test'), true)
+    assert.equal(captureRulesDirty(saved, 'all', 'decrypt', 'example.com\na.test'), true)
+    assert.equal(captureRulesDirty(saved, 'all', 'decrypt', 'a.test\nExample.com'), true)
+  })
+
+  it('is clean when the payload matches', () => {
+    assert.equal(captureRulesDirty(saved, 'all', 'decrypt', 'Example.com\na.test'), false)
   })
 })
