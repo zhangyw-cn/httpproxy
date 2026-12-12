@@ -62,15 +62,15 @@ export default function CaptureRules({ snapshot, writeLocked, beginWrite, endWri
         root.focus()
         return
       }
-      const first = items[0]
-      const last = items[items.length - 1]
-      const active = document.activeElement
-      if (event.shiftKey && (active === first || !root.contains(active))) {
+      const index = items.indexOf(document.activeElement as HTMLElement)
+      if (event.shiftKey) {
+        if (index <= 0) {
+          event.preventDefault()
+          items[items.length - 1]?.focus()
+        }
+      } else if (index === -1 || index === items.length - 1) {
         event.preventDefault()
-        last?.focus()
-      } else if (!event.shiftKey && (active === last || !root.contains(active))) {
-        event.preventDefault()
-        first?.focus()
+        items[0]?.focus()
       }
     }
     document.addEventListener('keydown', onKey)
