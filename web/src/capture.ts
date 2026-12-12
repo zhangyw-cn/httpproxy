@@ -7,11 +7,26 @@ export interface CaptureRules {
   capture_hosts: string[]
 }
 
+/**
+ * JavaScript trim, plus U+0085 (NEL). Go's strings.TrimSpace removes NEL and
+ * trim does not. Repeat so NEL mixed with other spaces is removed from both
+ * ends. Keep trim() itself so U+FEFF still leaves the request.
+ */
+function trimHost(line: string): string {
+  let value = line
+  let previous = ''
+  while (value !== previous) {
+    previous = value
+    value = value.trim().replaceAll(/^[\u0085]+|[\u0085]+$/g, '')
+  }
+  return value
+}
+
 /** Trims each line, drops blank lines, and keeps the input order. */
 function splitHosts(hostsText: string): string[] {
   return hostsText
     .split('\n')
-    .map((line) => line.trim())
+    .map((line) => trimHost(line))
     .filter((line) => line !== '')
 }
 
@@ -236,7 +251,7 @@ export function hostRuleIssues(text: string): string[] {
   const seen = new Set<string>()
   let count = 0
   text.split('\n').forEach((line, index) => {
-    const trimmed = line.trim()
+    const trimmed = trimHost(line)
     if (trimmed === '') return
     count += 1
     const number = index + 1

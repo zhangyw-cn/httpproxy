@@ -93,6 +93,13 @@ describe('hostRuleIssues', () => {
     assert.deepEqual(hostRuleIssues(' \n\t\n'), [])
   })
 
+  it('strips a surrounding next-line character the way the server does', () => {
+    const wrapped = '\u0085 example.com \u0085'
+    assert.deepEqual(hostRuleIssues(wrapped), [])
+    assert.deepEqual(hostRuleIssues('\u0085'), [])
+    assert.deepEqual(captureRulesPayload('all', 'decrypt', wrapped).capture_hosts, ['example.com'])
+  })
+
   it('accepts a wildcard, a port, and a bracketed IPv6', () => {
     assert.deepEqual(hostRuleIssues('*.example.com'), [])
     assert.deepEqual(hostRuleIssues('example.com:8443'), [])

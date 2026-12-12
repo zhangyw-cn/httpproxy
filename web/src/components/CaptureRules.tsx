@@ -122,7 +122,7 @@ export default function CaptureRules({ snapshot, writeLocked, beginWrite, endWri
   }
 
   return (
-    <div className="rules-modal" onMouseDown={onBackdrop}>
+    <div className="rules-modal" onClick={onBackdrop}>
       <form
         ref={dialogRef}
         className="rules-dialog"
