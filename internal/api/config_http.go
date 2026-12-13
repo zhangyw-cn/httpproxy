@@ -132,6 +132,9 @@ func (s *Server) applySaved(applied config.Applied) {
 			s.hub.Broadcast(Event{Type: "flow.evicted", FlowID: id})
 		}
 	}
+	for _, id := range s.store.SetMaxWSMessages(applied.Runtime.MaxWSMessages) {
+		s.hub.Broadcast(Event{Type: "ws.reset", FlowID: id})
+	}
 	if applied.SetMaxBody && s.proxy != nil {
 		s.proxy.SetMaxBody(applied.MaxBody)
 	}

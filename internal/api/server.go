@@ -84,6 +84,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/hosts/{name}", s.deleteHost)
 	s.mux.HandleFunc("GET /api/flows", s.listFlows)
 	s.mux.HandleFunc("GET /api/flows/{id}", s.getFlow)
+	s.mux.HandleFunc("GET /api/flows/{id}/messages", s.wsMessages)
 	s.mux.HandleFunc("DELETE /api/flows", s.clearFlows)
 	s.mux.HandleFunc("GET /api/ca.crt", s.caCert)
 	s.mux.HandleFunc("GET /ws/flows", s.webSocket)

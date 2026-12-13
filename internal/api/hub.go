@@ -17,6 +17,7 @@ type Event struct {
 	Type   string            `json:"type"`
 	Flow   *flow.FlowSummary `json:"flow,omitempty"`
 	FlowID string            `json:"flow_id,omitempty"`
+	Seq    int64             `json:"seq,omitempty"`
 }
 
 type Hub struct {

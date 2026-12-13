@@ -87,6 +87,7 @@ func run(args []string) int {
 	}, opt.proxy, opt.ui, opt.maxFlows, opt.maxBody)
 	_, runtime := session.Snapshot()
 	st := store.New(runtime.MaxFlows)
+	st.SetMaxWSMessages(runtime.MaxWSMessages)
 	apiServer := api.New(st, ca, session, nil)
 	proxyServer := proxy.New(runtime.Proxy, apiServer.Sink(), runtime.MaxBody, ca)
 	apiServer.SetProxy(proxyServer)
