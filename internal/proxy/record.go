@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"net/http"
+	"sync"
 
 	"github.com/zhangyw-cn/httpproxy/internal/flow"
 )
@@ -9,6 +10,7 @@ import (
 const defaultRecordQueue = 64
 
 type flowRecord struct {
+	mu     sync.Mutex
 	inline bool
 	f      *flow.Flow
 	reqCap *bodyCapture
@@ -18,6 +20,7 @@ type flowRecord struct {
 
 type recordJob struct {
 	begin      bool
+	open       bool
 	flush      bool
 	done       chan struct{}
 	f          flow.Flow
@@ -100,6 +103,7 @@ func (p *Proxy) finishRecord(rec *flowRecord, respHeader http.Header, respCap *b
 	if rec == nil {
 		return
 	}
+	rec.mu.Lock()
 	finishFlow(rec.f, rec.f.StartedAt)
 	job := recordJob{
 		f:          *rec.f,
@@ -109,14 +113,51 @@ func (p *Proxy) finishRecord(rec *flowRecord, respHeader http.Header, respCap *b
 		limit:      rec.limit,
 		reqLen:     rec.reqLen,
 	}
+	inline := rec.inline
+	rec.mu.Unlock()
 	job.f.ReqBody = nil
 	job.f.RespBody = nil
 	job.f.RespBodyDecoded = nil
-	if rec.inline {
+	if inline {
 		p.applyJob(job)
 		return
 	}
 	p.jobs <- job
+}
+
+// publishOpen emits the in-flight flow without setting FinishedAt.
+func (p *Proxy) publishOpen(rec *flowRecord) {
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	snap := *rec.f
+	inline := rec.inline
+	rec.mu.Unlock()
+	snap.ReqBody = nil
+	snap.RespBody = nil
+	snap.RespBodyDecoded = nil
+	job := recordJob{open: true, f: snap}
+	if inline {
+		p.applyJob(job)
+		return
+	}
+	p.jobs <- job
+}
+
+// flushRecorder waits until record jobs queued before this call have been applied.
+// It returns immediately when the recorder is not running.
+func (p *Proxy) flushRecorder() {
+	p.mu.Lock()
+	started := p.recStarted
+	jobs := p.jobs
+	p.mu.Unlock()
+	if !started {
+		return
+	}
+	done := make(chan struct{})
+	jobs <- recordJob{flush: true, done: done}
+	<-done
 }
 
 func (p *Proxy) applyJob(job recordJob) {
@@ -128,6 +169,10 @@ func (p *Proxy) applyJob(job recordJob) {
 	}
 	if job.begin {
 		p.created(job.f)
+		return
+	}
+	if job.open {
+		p.updated(job.f)
 		return
 	}
 	if job.reqCap != nil {

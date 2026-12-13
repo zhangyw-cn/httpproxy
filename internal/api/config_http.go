@@ -138,6 +138,9 @@ func (s *Server) applySaved(applied config.Applied) {
 	if applied.SetMaxBody && s.proxy != nil {
 		s.proxy.SetMaxBody(applied.MaxBody)
 	}
+	if s.proxy != nil {
+		s.proxy.SetRecordPing(applied.Runtime.CaptureWSPing)
+	}
 	s.applyCapture(applied.Runtime)
 }
 

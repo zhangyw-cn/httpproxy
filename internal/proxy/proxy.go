@@ -64,6 +64,8 @@ type Proxy struct {
 	recStop                  sync.Once
 	recWG                    sync.WaitGroup
 	handlerWG                sync.WaitGroup
+	wsRec                    WSRecorder
+	recordPing               bool
 
 	// bodyCaptureHook, when set by a test, runs once per body this proxy captures.
 	bodyCaptureHook func()

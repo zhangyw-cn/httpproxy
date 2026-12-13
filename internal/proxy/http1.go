@@ -11,12 +11,14 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/zhangyw-cn/httpproxy/internal/capture"
 	"github.com/zhangyw-cn/httpproxy/internal/flow"
+	"github.com/zhangyw-cn/httpproxy/internal/wsframe"
 )
 
 const (
@@ -315,18 +317,38 @@ func (p *Proxy) tunnelWebSocket(conn net.Conn, req *http.Request, resp *http.Res
 		p.finishRecord(rec, nil, nil)
 		return false
 	}
-	p.finishRecord(rec, resp.Header, nil)
-	errCh := make(chan error, 2)
+	if rec != nil {
+		rec.mu.Lock()
+		rec.f.WebSocket = true
+		rec.mu.Unlock()
+		p.publishOpen(rec)
+		p.flushRecorder()
+	}
+	deflate := allowDeflate(resp.Header)
+	clientParser := wsframe.New(wsframe.SideClient, deflate)
+	serverParser := wsframe.New(wsframe.SideServer, deflate)
+	var quiet atomic.Bool
+	errCh := make(chan struct{}, 2)
 	go func() {
-		_, err := io.Copy(upstreamConn, conn)
-		errCh <- err
+		p.copyWS(upstreamConn, conn, clientParser, rec, flow.WSClient, &quiet)
+		errCh <- struct{}{}
 	}()
 	go func() {
-		_, err := io.Copy(conn, upstreamConn)
-		errCh <- err
+		p.copyWS(conn, upstreamConn, serverParser, rec, flow.WSServer, &quiet)
+		errCh <- struct{}{}
 	}()
 	<-errCh
+	// Errors after this point come from tearing the tunnel down. A normal
+	// close must not overwrite an earlier protocol error, or invent one.
+	quiet.Store(true)
 	_ = upstreamConn.Close()
+	// Closing the client unblocks the other copy so FinishedAt is set only
+	// after both directions have stopped.
+	_ = conn.Close()
+	<-errCh
+	if rec != nil {
+		p.finishRecord(rec, resp.Header, nil)
+	}
 	return false
 }
 

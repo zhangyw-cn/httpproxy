@@ -104,6 +104,8 @@ func run(args []string) int {
 		return 1
 	}
 	proxyServer.SetPolicy(policy)
+	proxyServer.SetRecordPing(runtime.CaptureWSPing)
+	proxyServer.SetWSRecorder(apiServer)
 
 	root := http.NewServeMux()
 	apiHandler := apiServer.Handler()
