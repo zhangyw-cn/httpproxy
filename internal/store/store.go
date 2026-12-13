@@ -18,15 +18,22 @@ type Filter struct {
 type Store struct {
 	mu    sync.RWMutex
 	max   int
+	maxWS int
 	order []string // oldest -> newest IDs
 	byID  map[string]flow.Flow
+	ws    map[string]*wsRing
 }
 
 func New(max int) *Store {
 	if max < 1 {
 		max = 1
 	}
-	return &Store{max: max, byID: make(map[string]flow.Flow)}
+	return &Store{
+		max:   max,
+		maxWS: 1000,
+		byID:  make(map[string]flow.Flow),
+		ws:    map[string]*wsRing{},
+	}
 }
 
 // Add inserts f and returns IDs evicted by the ring buffer (oldest first).
@@ -36,6 +43,7 @@ func (s *Store) Add(f flow.Flow) (evicted []string) {
 
 	if _, ok := s.byID[f.ID]; ok {
 		delete(s.byID, f.ID)
+		delete(s.ws, f.ID)
 		s.removeFromOrder(f.ID)
 	}
 
@@ -46,6 +54,7 @@ func (s *Store) Add(f flow.Flow) (evicted []string) {
 		oldest := s.order[0]
 		s.order = s.order[1:]
 		delete(s.byID, oldest)
+		delete(s.ws, oldest)
 		evicted = append(evicted, oldest)
 	}
 	return evicted
@@ -77,6 +86,7 @@ func (s *Store) SetMax(max int) (evicted []string) {
 	for len(s.order) > s.max {
 		oldest := s.order[0]
 		delete(s.byID, oldest)
+		delete(s.ws, oldest)
 		evicted = append(evicted, oldest)
 		s.order = s.order[1:]
 	}
@@ -106,6 +116,7 @@ func (s *Store) Clear() {
 	defer s.mu.Unlock()
 	s.order = nil
 	s.byID = make(map[string]flow.Flow)
+	s.ws = map[string]*wsRing{}
 }
 
 func (s *Store) List(filter Filter) []flow.FlowSummary {
