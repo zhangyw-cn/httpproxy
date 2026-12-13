@@ -1,16 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { statusCell } from '../columns'
+import { fetchWSMessages, subscribeFlowEvents } from '../api'
+import { formatStarted, statusCell } from '../columns'
 import { displayBody, headersCopyText, queryParams } from '../detailView'
-import type { Flow, Header } from '../types'
+import type { Flow, Header, WSMessage } from '../types'
+import { decodePayload, directionLabel, formatHex, opcodeLabel, showDropped } from '../wsMessages'
 import { formatSize } from './FlowTable'
 
-type Tab = 'headers' | 'request' | 'response'
+type Tab = 'headers' | 'request' | 'response' | 'messages'
 type BodyMode = 'pretty' | 'raw'
 
 const TAB_LABEL: Record<Tab, string> = {
   headers: '标头',
   request: '请求',
   response: '响应',
+  messages: '消息',
 }
 
 interface Props {
@@ -38,6 +41,53 @@ function decodeBase64(b64?: string): string {
   } catch {
     return ''
   }
+}
+
+function payloadBytes(b64: string | null | undefined): Uint8Array {
+  try {
+    return decodePayload(b64 ?? '')
+  } catch {
+    return new Uint8Array()
+  }
+}
+
+function isPlainText(message: WSMessage): boolean {
+  return message.opcode === 'text' && !message.compressed
+}
+
+function utf8Text(bytes: Uint8Array): string {
+  return new TextDecoder('utf-8').decode(bytes)
+}
+
+function firstLine(text: string): string {
+  const idx = text.search(/\r\n|\n|\r/)
+  return idx < 0 ? text : text.slice(0, idx)
+}
+
+function messageBody(message: WSMessage, mode: BodyMode): string {
+  const bytes = payloadBytes(message.payload)
+  if (isPlainText(message)) return displayBody(utf8Text(bytes), null, mode)
+  return formatHex(bytes)
+}
+
+function maxSeq(list: { seq: number }[]): number {
+  let max = 0
+  for (const message of list) if (message.seq > max) max = message.seq
+  return max
+}
+
+function hasGap(prevMax: number, incoming: { seq: number }[]): boolean {
+  if (incoming.length === 0) return false
+  const seqs = incoming.map((message) => message.seq).sort((a, b) => a - b)
+  if (seqs[0] > prevMax + 1) return true
+  for (let i = 1; i < seqs.length; i++) {
+    if (seqs[i] > seqs[i - 1] + 1) return true
+  }
+  return false
+}
+
+function bySeq(list: WSMessage[]): WSMessage[] {
+  return list.slice().sort((a, b) => a.seq - b.seq)
 }
 
 function HeaderList({ title, headers }: { title: string; headers: Header[] | null }) {
@@ -73,13 +123,49 @@ function Body({ text, truncated, size }: { text: string; truncated: boolean; siz
   )
 }
 
+function MessageView({ message, mode }: { message: WSMessage; mode: BodyMode }) {
+  const bytes = payloadBytes(message.payload)
+  const text = isPlainText(message) ? displayBody(utf8Text(bytes), null, mode) : formatHex(bytes)
+  return (
+    <>
+      {message.truncated ? (
+        <div className="notice">
+          正文已截断——仅保存有限预览；原始传输大小 {formatSize(message.size)}。
+        </div>
+      ) : null}
+      {bytes.length === 0 ? <div className="muted pad">(空)</div> : <pre className="body">{text}</pre>}
+    </>
+  )
+}
+
 export default function FlowDetail({ flow, loading, dock, onToggleDock }: Props) {
   const [tab, setTab] = useState<Tab>('headers')
   const [mode, setMode] = useState<BodyMode>('pretty')
   const [copied, setCopied] = useState(false)
   const [copyError, setCopyError] = useState(false)
+  const [messages, setMessages] = useState<WSMessage[]>([])
+  const [pageReset, setPageReset] = useState(false)
+  const [selectedSeq, setSelectedSeq] = useState<number | null>(null)
   const copyTimer = useRef<number | null>(null)
   const copyFeedbackToken = useRef(0)
+  const messagesRef = useRef<WSMessage[]>([])
+  const loadGen = useRef(0)
+  const listRef = useRef<HTMLDivElement>(null)
+  const stickRef = useRef(true)
+  const flowKey = flow?.websocket ? flow.id : ''
+  const [trackedKey, setTrackedKey] = useState(flowKey)
+  const activeKeyRef = useRef(flowKey)
+  activeKeyRef.current = flowKey
+
+  if (trackedKey !== flowKey) {
+    setTrackedKey(flowKey)
+    messagesRef.current = []
+    setMessages([])
+    setPageReset(false)
+    setSelectedSeq(null)
+    stickRef.current = true
+  }
+  if (tab === 'messages' && !flow?.websocket) setTab('headers')
 
   const clearCopyTimer = () => {
     if (copyTimer.current == null) return
@@ -99,7 +185,74 @@ export default function FlowDetail({ flow, loading, dock, onToggleDock }: Props)
     setCopied(false)
     setCopyError(false)
     clearCopyTimer()
-  }, [tab])
+  }, [tab, selectedSeq])
+
+  useEffect(() => {
+    if (!flow?.websocket || !flow.id) return
+    const id = flow.id
+    const load = (after?: number) => {
+      const my = ++loadGen.current
+      void (async () => {
+        try {
+          let page = await fetchWSMessages(id, after)
+          if (loadGen.current !== my || activeKeyRef.current !== id) return
+          const incoming = page.messages
+          const gap = after != null && !page.reset && hasGap(maxSeq(messagesRef.current), incoming)
+          if (gap) {
+            page = await fetchWSMessages(id)
+            if (loadGen.current !== my || activeKeyRef.current !== id) return
+          }
+          if (after == null || page.reset || gap) {
+            const next = bySeq(page.messages)
+            messagesRef.current = next
+            setMessages(next)
+            setPageReset(page.reset)
+            setSelectedSeq((cur) => (cur != null && next.some((message) => message.seq === cur) ? cur : null))
+            return
+          }
+          const seen = new Set(messagesRef.current.map((message) => message.seq))
+          const next = messagesRef.current.slice()
+          for (const message of incoming) {
+            if (!seen.has(message.seq)) next.push(message)
+          }
+          next.sort((a, b) => a.seq - b.seq)
+          messagesRef.current = next
+          setMessages(next)
+          setSelectedSeq((cur) => (cur != null && next.some((message) => message.seq === cur) ? cur : null))
+        } catch {
+          /* keep the messages already shown */
+        }
+      })()
+    }
+    load()
+    const stop = subscribeFlowEvents((ev) => {
+      if (ev.flow_id !== id) return
+      if (ev.type === 'ws.reset') {
+        load()
+        return
+      }
+      if (ev.type === 'ws.message') {
+        const max = maxSeq(messagesRef.current)
+        load(max > 0 ? max : undefined)
+      }
+    })
+    return () => {
+      loadGen.current += 1
+      stop()
+    }
+  }, [flow?.id, flow?.websocket])
+
+  useEffect(() => {
+    const el = listRef.current
+    if (!el || !stickRef.current) return
+    el.scrollTop = el.scrollHeight
+  }, [messages, tab, flow?.id])
+
+  const onListScroll = () => {
+    const el = listRef.current
+    if (!el) return
+    stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 8
+  }
 
   const params = useMemo(() => (flow ? queryParams(flow.path) : []), [flow])
   const reqDecoded = useMemo(() => (flow ? decodeBase64(flow.req_body) : ''), [flow])
@@ -117,7 +270,13 @@ export default function FlowDetail({ flow, loading, dock, onToggleDock }: Props)
   )
   const status = flow ? statusCell(flow) : null
   const bodyText = tab === 'request' ? reqText : respText
-  const copyDisabled = !flow || (tab !== 'headers' && bodyText === '')
+  const selectedMessage = selectedSeq == null ? null : messages.find((message) => message.seq === selectedSeq) ?? null
+  const plainSelected = selectedMessage != null && isPlainText(selectedMessage)
+  const showBodyMode = tab === 'request' || tab === 'response' || (tab === 'messages' && plainSelected)
+  const copyDisabled = !flow || (tab === 'messages' ? selectedMessage == null : tab !== 'headers' && bodyText === '')
+  const tabs: Tab[] = flow?.websocket
+    ? ['headers', 'request', 'response', 'messages']
+    : ['headers', 'request', 'response']
 
   const onCopy = async () => {
     if (!flow || !status || copyDisabled) return
@@ -134,7 +293,9 @@ export default function FlowDetail({ flow, loading, dock, onToggleDock }: Props)
             respHeaders: flow.resp_headers,
             reqHeaders: flow.req_headers,
           })
-        : bodyText
+        : tab === 'messages' && selectedMessage
+          ? messageBody(selectedMessage, mode)
+          : bodyText
     copyFeedbackToken.current += 1
     const token = copyFeedbackToken.current
     const write = navigator.clipboard?.writeText
@@ -168,14 +329,14 @@ export default function FlowDetail({ flow, loading, dock, onToggleDock }: Props)
     <div className="detail">
       <div className="tabs">
         <div className="tabs-main">
-          {(['headers', 'request', 'response'] as Tab[]).map((item) => (
+          {tabs.map((item) => (
             <button key={item} className={`tab${tab === item ? ' active' : ''}`} onClick={() => setTab(item)}>
               {TAB_LABEL[item]}
             </button>
           ))}
         </div>
         <div className="tabs-actions">
-          {tab !== 'headers' ? (
+          {showBodyMode ? (
             <>
               <button
                 type="button"
@@ -204,7 +365,7 @@ export default function FlowDetail({ flow, loading, dock, onToggleDock }: Props)
           </button>
         </div>
       </div>
-      <div className="detail-body">
+      <div className={tab === 'messages' ? 'detail-body messages-body' : 'detail-body'}>
         {!flow ? (
           <div className="muted pad">{loading ? '加载中…' : '选择一条请求以查看详情。'}</div>
         ) : tab === 'headers' ? (
@@ -255,9 +416,42 @@ export default function FlowDetail({ flow, loading, dock, onToggleDock }: Props)
           </>
         ) : tab === 'request' ? (
           <Body text={reqText} truncated={flow.req_truncated} size={flow.req_size} />
-        ) : (
+        ) : tab === 'response' ? (
           <Body text={respText} truncated={flow.resp_truncated} size={flow.resp_size} />
-        )}
+        ) : tab === 'messages' && flow.websocket ? (
+          <div className="ws-pane">
+            <div className="ws-list" ref={listRef} onScroll={onListScroll}>
+              <div className="ws-corner">{flow.finished_at ? '已结束' : '连接中'}</div>
+              {showDropped(messages, pageReset) ? <div className="notice">更早的消息已丢弃</div> : null}
+              {messages.length === 0 ? (
+                <div className="muted pad">尚无消息</div>
+              ) : (
+                messages.map((message) => {
+                  const preview = isPlainText(message) ? firstLine(utf8Text(payloadBytes(message.payload))) : ''
+                  const selected = message.seq === selectedSeq
+                  return (
+                    <button
+                      key={message.seq}
+                      type="button"
+                      className={selected ? 'ws-row selected' : 'ws-row'}
+                      aria-pressed={selected}
+                      onClick={() => setSelectedSeq(message.seq)}
+                    >
+                      <span>{directionLabel(message.direction)}</span>
+                      <span>{opcodeLabel(message.opcode)}</span>
+                      <span className="ws-size">{formatSize(message.size)}</span>
+                      <span className="ws-time">{formatStarted(message.time)}</span>
+                      <span className="ws-preview">{preview}</span>
+                    </button>
+                  )
+                })
+              )}
+            </div>
+            <div className="ws-payload">
+              {selectedMessage ? <MessageView message={selectedMessage} mode={mode} /> : null}
+            </div>
+          </div>
+        ) : null}
       </div>
     </div>
   )

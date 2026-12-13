@@ -1,3 +1,5 @@
+import { displayDuration } from './wsMessages.ts'
+
 export interface ColumnDef {
   id: string
   label: string
@@ -74,14 +76,17 @@ export interface CellFlow {
   req_size: number
   resp_size: number
   started_at: string
+  finished_at?: string
   duration_ms: number
   error?: string
   client_addr: string
+  websocket?: boolean
 }
 
 export interface CellFormats {
   size: (n: number) => string
   time: (ms: number) => string
+  now: number
 }
 
 export interface FlowCell {
@@ -121,6 +126,9 @@ export function flowCell(id: string, flow: CellFlow, format: CellFormats): FlowC
     case 'reqSize':
       return { text: format.size(flow.req_size) }
     case 'time':
+      if (flow.websocket && !flow.finished_at) {
+        return { text: format.time(displayDuration(flow, format.now)) }
+      }
       return { text: flow.status_code || flow.error ? format.time(flow.duration_ms) : '…' }
     case 'started':
       return { text: formatStarted(flow.started_at) }

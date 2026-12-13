@@ -14,6 +14,8 @@ const file: ConfigValues = {
   capture_https: 'decrypt',
   capture_hosts: ['example.com', '*.example.com', 'a.b.example.com', 'example.com:8443'],
   hosts_profile: '',
+  capture_ws_ping: false,
+  max_ws_messages: 1000,
 }
 
 describe('rulesMark', () => {

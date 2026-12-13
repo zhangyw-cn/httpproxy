@@ -22,6 +22,7 @@ export interface FlowSummary {
   duration_ms: number
   error?: string
   client_addr: string
+  websocket?: boolean
 }
 
 /** Full flow; req_body / resp_body are base64 (Go []byte). */
@@ -39,9 +40,26 @@ export interface Flow extends FlowSummary {
 }
 
 export interface FlowEvent {
-  type: 'flow.created' | 'flow.updated' | 'flows.cleared' | 'flow.evicted' | string
+  type: 'flow.created' | 'flow.updated' | 'flows.cleared' | 'flow.evicted' | 'ws.message' | 'ws.reset' | string
   flow?: FlowSummary
   flow_id?: string
+  seq?: number
+}
+
+export interface WSMessage {
+  seq: number
+  direction: string
+  opcode: string
+  compressed?: boolean
+  size: number
+  truncated: boolean
+  time: string
+  payload: string
+}
+
+export interface WSMessagesResponse {
+  reset: boolean
+  messages: WSMessage[]
 }
 
 export interface Filters {
@@ -61,6 +79,8 @@ export interface ConfigValues {
   capture_https: 'decrypt' | 'tunnel'
   capture_hosts: string[]
   hosts_profile: string
+  capture_ws_ping: boolean
+  max_ws_messages: number
 }
 
 export interface ConfigSnapshot {

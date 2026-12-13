@@ -18,6 +18,8 @@ export default function SettingsPane({ snapshot, loadError, onSaved, writeLocked
   const [theme, setTheme] = useState(snapshot?.file.theme ?? 'dark')
   const [maxFlows, setMaxFlows] = useState(snapshot ? String(snapshot.file.max_flows) : '')
   const [maxBody, setMaxBody] = useState(snapshot ? String(snapshot.file.max_body) : '')
+  const [captureWSPing, setCaptureWSPing] = useState(snapshot?.file.capture_ws_ping ?? false)
+  const [maxWSMessages, setMaxWSMessages] = useState(snapshot ? String(snapshot.file.max_ws_messages) : '')
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
 
@@ -28,7 +30,17 @@ export default function SettingsPane({ snapshot, loadError, onSaved, writeLocked
     setTheme(snapshot.file.theme)
     setMaxFlows(String(snapshot.file.max_flows))
     setMaxBody(String(snapshot.file.max_body))
-  }, [snapshot?.file.proxy, snapshot?.file.ui, snapshot?.file.max_flows, snapshot?.file.max_body, snapshot?.file.theme])
+    setCaptureWSPing(snapshot.file.capture_ws_ping)
+    setMaxWSMessages(String(snapshot.file.max_ws_messages))
+  }, [
+    snapshot?.file.proxy,
+    snapshot?.file.ui,
+    snapshot?.file.max_flows,
+    snapshot?.file.max_body,
+    snapshot?.file.theme,
+    snapshot?.file.capture_ws_ping,
+    snapshot?.file.max_ws_messages,
+  ])
 
   if (snapshot == null) {
     return (
@@ -40,6 +52,7 @@ export default function SettingsPane({ snapshot, loadError, onSaved, writeLocked
 
   const flowsNote = limitNote(snapshot.file.max_flows, snapshot.runtime.max_flows)
   const bodyNote = limitNote(snapshot.file.max_body, snapshot.runtime.max_body)
+  const wsNote = limitNote(snapshot.file.max_ws_messages, snapshot.runtime.max_ws_messages)
 
   const onSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -54,6 +67,8 @@ export default function SettingsPane({ snapshot, loadError, onSaved, writeLocked
         max_flows: Number(maxFlows),
         max_body: Number(maxBody),
         theme,
+        capture_ws_ping: captureWSPing,
+        max_ws_messages: Number(maxWSMessages),
       })
       onSaved(next)
     } catch (err) {
@@ -131,6 +146,27 @@ export default function SettingsPane({ snapshot, loadError, onSaved, writeLocked
           onChange={(event) => setMaxBody(event.target.value)}
         />
         {bodyNote ? <span className="settings-note">{bodyNote}</span> : null}
+      </div>
+      <div className="settings-row">
+        <label className="settings-label" htmlFor="settings-ws-ping">记录 Ping/Pong</label>
+        <input
+          id="settings-ws-ping"
+          type="checkbox"
+          disabled={saving}
+          checked={captureWSPing}
+          onChange={(event) => setCaptureWSPing(event.target.checked)}
+        />
+      </div>
+      <div className="settings-row">
+        <label className="settings-label" htmlFor="settings-max-ws">WebSocket 消息条数</label>
+        <input
+          id="settings-max-ws"
+          className="input"
+          disabled={saving}
+          value={maxWSMessages}
+          onChange={(event) => setMaxWSMessages(event.target.value)}
+        />
+        {wsNote ? <span className="settings-note">{wsNote}</span> : null}
       </div>
       <div className="settings-row">
         <span className="settings-label" />

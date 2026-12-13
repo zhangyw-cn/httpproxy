@@ -10,6 +10,7 @@ import type {
   HostSaveResult,
   HostsList,
   Overview,
+  WSMessagesResponse,
 } from './types'
 
 /** Reads a JSON {error} body for a non-2xx response, else uses fallback. */
@@ -139,6 +140,27 @@ export async function getFlow(id: string): Promise<Flow> {
   return r.json()
 }
 
+export async function fetchWSMessages(id: string, after?: number): Promise<WSMessagesResponse> {
+  const q = new URLSearchParams()
+  if (after != null) q.set('after', String(after))
+  const query = q.toString()
+  const suffix = query === '' ? '' : `?${query}`
+  const r = await fetch(`/api/flows/${encodeURIComponent(id)}/messages${suffix}`)
+  if (!r.ok) throw new Error(`messages: ${r.status}`)
+  const page: WSMessagesResponse = await r.json()
+  return { reset: Boolean(page.reset), messages: page.messages ?? [] }
+}
+
+const flowListeners = new Set<(ev: FlowEvent) => void>()
+
+/** Extra listeners on the flow socket owned by App's connectFlowsWS call. */
+export function subscribeFlowEvents(onEvent: (ev: FlowEvent) => void): () => void {
+  flowListeners.add(onEvent)
+  return () => {
+    flowListeners.delete(onEvent)
+  }
+}
+
 export async function clearFlows(): Promise<void> {
   await fetch('/api/flows', { method: 'DELETE' })
 }
@@ -161,7 +183,15 @@ export function connectFlowsWS(
     ws.onopen = () => onOpen?.()
     ws.onmessage = (m) => {
       try {
-        onEvent(JSON.parse(m.data))
+        const ev = JSON.parse(m.data) as FlowEvent
+        onEvent(ev)
+        for (const listener of flowListeners) {
+          try {
+            listener(ev)
+          } catch {
+            /* one listener cannot drop the rest */
+          }
+        }
       } catch {
         /* ignore malformed frame */
       }

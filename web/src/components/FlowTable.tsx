@@ -1,4 +1,4 @@
-import { useEffect, useRef, type CSSProperties } from 'react'
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { activeColumns, flowCell, tableMinWidth, type ColumnDef } from '../columns'
 import type { FlowSummary } from '../types'
 
@@ -20,8 +20,6 @@ export function formatTime(ms: number): string {
   return `${(ms / 1000).toFixed(2)} s`
 }
 
-const formats = { size: formatSize, time: formatTime }
-
 function colStyle(column: ColumnDef): CSSProperties {
   if (column.width === 'auto') return { minWidth: 160, textAlign: column.align }
   return { width: column.width, textAlign: column.align }
@@ -31,6 +29,16 @@ export default function FlowTable({ flows, selectedId, onSelect, visible }: Prop
   const bodyRef = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
   const cols = activeColumns(visible)
+  const openSocket = flows.some((flow) => flow.websocket && !flow.finished_at)
+  const [now, setNow] = useState(() => Date.now())
+  const formats = { size: formatSize, time: formatTime, now }
+
+  useEffect(() => {
+    if (!openSocket) return
+    setNow(Date.now())
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [openSocket])
 
   useEffect(() => {
     const el = bodyRef.current
