@@ -2,7 +2,10 @@ package proxy
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha1"
 	"crypto/tls"
+	"encoding/base64"
 	"io"
 	"net"
 	"net/http"
@@ -21,6 +24,12 @@ import (
 	"github.com/zhangyw-cn/httpproxy/internal/flow"
 	"github.com/zhangyw-cn/httpproxy/internal/store"
 )
+
+// secWebSocketAccept is the RFC 6455 handshake value for key.
+func secWebSocketAccept(key string) string {
+	sum := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+	return base64.StdEncoding.EncodeToString(sum[:])
+}
 
 // h2StoreSink is a memSink that also mirrors flows into a store so AppendWS
 // can find them. OnCreated adds; OnUpdated updates.
@@ -380,8 +389,10 @@ func TestHTTP2WebSocketUpstreamReject(t *testing.T) {
 
 func TestHTTP2WebSocketFallsBackToUpgrade(t *testing.T) {
 	var method atomic.Value
+	var upstreamKey atomic.Value
 	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		method.Store(r.Method)
+		upstreamKey.Store(r.Header.Get("Sec-WebSocket-Key"))
 		if r.ProtoMajor != 1 {
 			t.Errorf("upstream protocol = %s, want HTTP/1.x", r.Proto)
 			http.Error(w, "http2", http.StatusHTTPVersionNotSupported)
@@ -403,7 +414,8 @@ func TestHTTP2WebSocketFallsBackToUpgrade(t *testing.T) {
 			return
 		}
 		defer conn.Close()
-		if _, err := bufrw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"); err != nil {
+		// Accept is for some other key. The browser 200 must not copy it.
+		if _, err := bufrw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: AAAAAAAAAAAAAAAAAAAAAAAAAAA=\r\n\r\n"); err != nil {
 			return
 		}
 		if err := bufrw.Flush(); err != nil {
@@ -446,7 +458,9 @@ func TestHTTP2WebSocketFallsBackToUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	const browserKey = "dGhlIHNhbXBsZSBub25jZQ=="
 	req.Header.Set(":protocol", "websocket")
+	req.Header.Set("Sec-WebSocket-Key", browserKey)
 
 	resp, err := cc.RoundTrip(req)
 	if err != nil {
@@ -458,6 +472,21 @@ func TestHTTP2WebSocketFallsBackToUpgrade(t *testing.T) {
 	}
 	if got, _ := method.Load().(string); got != http.MethodGet {
 		t.Fatalf("upstream method = %q, want GET", got)
+	}
+	// RFC 6455 section 1.3 vector for this key. It must not be the upstream key's accept.
+	const browserAccept = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+	if secWebSocketAccept(browserKey) != browserAccept {
+		t.Fatalf("accept oracle = %q, want %q", secWebSocketAccept(browserKey), browserAccept)
+	}
+	if got := resp.Header.Get("Sec-WebSocket-Accept"); got != browserAccept {
+		t.Fatalf("Sec-WebSocket-Accept = %q, want %q", got, browserAccept)
+	}
+	upKey, _ := upstreamKey.Load().(string)
+	if upKey == "" || upKey == browserKey {
+		t.Fatalf("upstream Sec-WebSocket-Key = %q, want a generated key", upKey)
+	}
+	if secWebSocketAccept(upKey) == browserAccept {
+		t.Fatal("browser accept matches the upstream key")
 	}
 
 	frame := maskedTextFrame("yo")
@@ -489,5 +518,105 @@ func TestHTTP2WebSocketFallsBackToUpgrade(t *testing.T) {
 	msg := msgs[0]
 	if msg.Direction != flow.WSClient || msg.Opcode != flow.WSText || string(msg.Payload) != "yo" {
 		t.Fatalf("message dir=%s opcode=%s payload=%q", msg.Direction, msg.Opcode, msg.Payload)
+	}
+}
+
+func TestHTTP2WebSocketFallbackCancel(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		once.Do(func() { close(entered) })
+		<-release
+	}))
+	upstream.Config.TLSNextProto = map[string]func(*http.Server, *tls.Conn, http.Handler){}
+	upstream.TLS = &tls.Config{NextProtos: []string{"http/1.1"}}
+	upstream.StartTLS()
+	defer upstream.Close()
+	defer close(release)
+
+	manager, roots := newCA(t)
+	p := startH2Proxy(t, &memSink{}, manager)
+	setDecryptAll(t, p)
+
+	target := upstream.Listener.Addr().String()
+	host, _, err := net.SplitHostPort(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tlsConn, err := dialMITM(t, p.Addr(), target, &tls.Config{
+		RootCAs:    roots,
+		ServerName: host,
+		NextProtos: []string{"h2"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// dialMITM arms a short deadline. This upstream never answers, so drop it
+	// and let the cancel assertion be the bound.
+	if err := tlsConn.NetConn().SetDeadline(time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	cc, err := (&http2.Transport{}).NewClientConn(tlsConn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cc.Close() })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	req, err := http.NewRequestWithContext(ctx, http.MethodConnect, "https://"+target+"/", pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set(":protocol", "websocket")
+	req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+
+	type roundResult struct {
+		resp *http.Response
+		err  error
+	}
+	resultCh := make(chan roundResult, 1)
+	go func() {
+		resp, rtErr := cc.RoundTrip(req)
+		resultCh <- roundResult{resp, rtErr}
+	}()
+
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("upstream accepted TLS but the HTTP/1.1 request never arrived")
+	}
+	cancel()
+
+	select {
+	case res := <-resultCh:
+		if res.resp != nil {
+			_ = res.resp.Body.Close()
+		}
+		if res.err == nil && (res.resp == nil || res.resp.StatusCode == http.StatusOK) {
+			status := 0
+			if res.resp != nil {
+				status = res.resp.StatusCode
+			}
+			t.Fatalf("RoundTrip status=%d err=%v, want it to finish without a 200", status, res.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("RoundTrip hung after the client context was cancelled")
+	}
+
+	// The handler holds handlerWG across the blocked upstream read. Close must
+	// return once that read is unblocked, or the test cleanup hangs.
+	closeDone := make(chan struct{})
+	go func() {
+		_ = p.Close()
+		close(closeDone)
+	}()
+	select {
+	case <-closeDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("proxy Close hung after the client context was cancelled")
 	}
 }

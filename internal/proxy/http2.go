@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
+	"crypto/sha1"
 	"crypto/tls"
 	"encoding/base64"
 	"errors"
@@ -277,15 +278,31 @@ func (p *Proxy) websocketHTTP1Upgrade(w http.ResponseWriter, req *http.Request, 
 		http.Error(w, "Bad Gateway", http.StatusBadGateway)
 		return
 	}
-	if err := upReq.Write(conn); err != nil {
-		if record {
-			p.failUpstream(rec, err)
-		}
-		http.Error(w, "Bad Gateway", http.StatusBadGateway)
-		return
+	// Request.Write and ReadResponse do not watch req.Context. Close the
+	// upstream conn when the browser goes away so this handler can return
+	// and Close is not stuck on handlerWG.
+	stopCancel := context.AfterFunc(req.Context(), func() { _ = conn.Close() })
+	writeErr := upReq.Write(conn)
+	var br *bufio.Reader
+	var resp *http.Response
+	if writeErr != nil {
+		err = writeErr
+	} else {
+		br = bufio.NewReader(conn)
+		resp, err = http.ReadResponse(br, upReq)
 	}
-	br := bufio.NewReader(conn)
-	resp, err := http.ReadResponse(br, upReq)
+	if !stopCancel() {
+		if resp != nil {
+			_ = resp.Body.Close()
+			resp = nil
+		}
+		if err == nil {
+			err = req.Context().Err()
+		}
+		if err == nil {
+			err = context.Canceled
+		}
+	}
 	if err != nil {
 		if record {
 			p.failUpstream(rec, err)
@@ -322,6 +339,9 @@ func (p *Proxy) websocketHTTP1Upgrade(w http.ResponseWriter, req *http.Request, 
 	hdr := stripHopAndPseudo(resp.Header)
 	// A length on the HTTP/2 200 would end the stream before the frames.
 	hdr.Del("Content-Length")
+	// The upstream 101 accepts the key generated for that request. RFC 8441
+	// requires this 200 to accept the browser's key instead.
+	setBrowserWebSocketAccept(hdr, req.Header.Get("Sec-WebSocket-Key"))
 	upstream := readerCloser{Reader: br, close: conn.Close}
 	p.relayWebSocket(w, req.Body, upstream, nopCloserWriter{Writer: conn}, hdr, http.StatusOK, rec, record)
 }
@@ -537,6 +557,20 @@ func http1WebSocketHeader(src http.Header) (http.Header, error) {
 	dst.Set("Sec-WebSocket-Version", "13")
 	dst.Set("Sec-WebSocket-Key", base64.StdEncoding.EncodeToString(key[:]))
 	return dst, nil
+}
+
+// websocketGUID is the RFC 6455 magic value mixed into Sec-WebSocket-Accept.
+const websocketGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+// setBrowserWebSocketAccept replaces any upstream Sec-WebSocket-Accept with
+// the RFC 6455 accept for browserKey. An empty key omits the header.
+func setBrowserWebSocketAccept(header http.Header, browserKey string) {
+	header.Del("Sec-WebSocket-Accept")
+	if browserKey == "" {
+		return
+	}
+	sum := sha1.Sum([]byte(browserKey + websocketGUID))
+	header.Set("Sec-WebSocket-Accept", base64.StdEncoding.EncodeToString(sum[:]))
 }
 
 func stripHopAndPseudo(h http.Header) http.Header {
