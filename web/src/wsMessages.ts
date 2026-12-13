@@ -12,6 +12,13 @@ export function followUpAfter(messages: { seq: number }[]): number {
   return max
 }
 
+/** A reset page is already the whole ring, so replace it. A non-reset gap still refetches; otherwise append. */
+export function followUpAction(reset: boolean, gap: boolean): 'replace' | 'refetch' | 'append' {
+  if (reset) return 'replace'
+  if (gap) return 'refetch'
+  return 'append'
+}
+
 /** Append messages the current list does not already have, ordered by seq. */
 export function appendMessages<T extends { seq: number }>(current: readonly T[], incoming: readonly T[]): T[] {
   const seen = new Set(current.map((message) => message.seq))

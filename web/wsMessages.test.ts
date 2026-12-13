@@ -6,6 +6,7 @@ import {
   displayDuration,
   formatHex,
   appendMessages,
+  followUpAction,
   followUpAfter,
   messageLoadCurrent,
   messageLoadGeneration,
@@ -63,6 +64,13 @@ test('incremental load does not cancel an in-flight full reload', () => {
   assert.equal(messageLoadCurrent(reset, generation, 'a', 'a'), false)
   assert.equal(messageLoadCurrent(gapRefetch, generation, 'a', 'a'), true)
   assert.equal(messageLoadCurrent(gapRefetch, generation, 'a', 'b'), false)
+})
+
+test('reset follow-up replaces and a non-reset page without a gap appends', () => {
+  assert.equal(followUpAction(true, true), 'replace')
+  assert.equal(followUpAction(true, false), 'replace')
+  assert.equal(followUpAction(false, false), 'append')
+  assert.equal(followUpAction(false, true), 'refetch')
 })
 
 test('late full reload follow-up appends newer messages without advancing generation', () => {

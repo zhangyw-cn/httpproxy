@@ -7,6 +7,7 @@ import {
   appendMessages,
   decodePayload,
   directionLabel,
+  followUpAction,
   followUpAfter,
   formatHex,
   messageLoadCurrent,
@@ -215,8 +216,13 @@ export default function FlowDetail({ flow, loading, dock, onToggleDock }: Props)
       const page = await fetchWSMessages(id, followUpAfter(messagesRef.current))
       if (!messageLoadCurrent(gen, loadGen.current, id, activeKeyRef.current)) return
       const incoming = page.messages
-      if (!page.reset && hasGap(followUpAfter(messagesRef.current), incoming)) {
+      const action = followUpAction(page.reset, hasGap(followUpAfter(messagesRef.current), incoming))
+      if (action === 'refetch') {
         await refetchFull()
+        return
+      }
+      if (action === 'replace') {
+        replaceMessages(incoming, page.reset)
         return
       }
       appendPage(incoming)
