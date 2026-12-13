@@ -36,6 +36,7 @@ type Flow struct {
 	// original domain.
 	UpstreamAddr string `json:"upstream_addr,omitempty"`
 	HostsProfile string `json:"hosts_profile,omitempty"`
+	WebSocket    bool   `json:"websocket,omitempty"`
 }
 
 // FlowSummary is list/WS payload without bodies.
@@ -56,6 +57,34 @@ type FlowSummary struct {
 	DurationMs    int64     `json:"duration_ms"`
 	Error         string    `json:"error,omitempty"`
 	ClientAddr    string    `json:"client_addr"`
+	WebSocket     bool      `json:"websocket,omitempty"`
+}
+
+type WSDirection string
+
+const (
+	WSClient WSDirection = "client"
+	WSServer WSDirection = "server"
+)
+
+type WSOpcode string
+
+const (
+	WSText   WSOpcode = "text"
+	WSBinary WSOpcode = "binary"
+	WSPing   WSOpcode = "ping"
+	WSPong   WSOpcode = "pong"
+)
+
+type WSMessage struct {
+	Seq        int64       `json:"seq"`
+	Direction  WSDirection `json:"direction"`
+	Opcode     WSOpcode    `json:"opcode"`
+	Compressed bool        `json:"compressed,omitempty"`
+	Size       int64       `json:"size"`
+	Truncated  bool        `json:"truncated"`
+	Time       time.Time   `json:"time"`
+	Payload    []byte      `json:"payload"`
 }
 
 func (f Flow) Summary() FlowSummary {
@@ -66,5 +95,6 @@ func (f Flow) Summary() FlowSummary {
 		ReqTruncated: f.ReqTruncated, RespTruncated: f.RespTruncated,
 		StartedAt: f.StartedAt, FinishedAt: f.FinishedAt, DurationMs: f.DurationMs,
 		Error: f.Error, ClientAddr: f.ClientAddr,
+		WebSocket: f.WebSocket,
 	}
 }

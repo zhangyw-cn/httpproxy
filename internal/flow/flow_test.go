@@ -30,3 +30,10 @@ func TestSummaryOmitsBodies(t *testing.T) {
 		t.Fatal("bodies leaked into summary JSON")
 	}
 }
+
+func TestSummaryCopiesWebSocket(t *testing.T) {
+	f := flow.Flow{ID: "a", WebSocket: true, StatusCode: 101}
+	if !f.Summary().WebSocket {
+		t.Fatal("summary dropped websocket")
+	}
+}
