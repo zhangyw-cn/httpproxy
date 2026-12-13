@@ -1,3 +1,18 @@
+/** Full reloads advance the generation. Incremental loads keep it, so they cannot cancel an in-flight full reload. */
+export function messageLoadGeneration(current: number, fullReload: boolean): number {
+  return fullReload ? current + 1 : current
+}
+
+/** Keep a response only when the flow is unchanged and no newer full reload has started. */
+export function messageLoadCurrent(
+  requestGeneration: number,
+  generation: number,
+  requestFlowId: string,
+  activeFlowId: string,
+): boolean {
+  return requestFlowId === activeFlowId && requestGeneration === generation
+}
+
 /** True when the retained list skips seq 1. `reset` alone does not mean history was dropped. */
 export function showDropped(messages: { seq: number }[], reset: boolean): boolean {
   void reset

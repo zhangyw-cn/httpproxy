@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { decodePayload, directionLabel, displayDuration, formatHex, opcodeLabel, showDropped } from './src/wsMessages.ts'
+import {
+  decodePayload,
+  directionLabel,
+  displayDuration,
+  formatHex,
+  messageLoadCurrent,
+  messageLoadGeneration,
+  opcodeLabel,
+  showDropped,
+} from './src/wsMessages.ts'
 
 test('hex and labels', () => {
   assert.equal(formatHex(new Uint8Array([0, 15, 255])), '00 0f ff')
@@ -31,4 +40,25 @@ test('open websocket duration uses now', () => {
 test('decode payload', () => {
   assert.deepEqual(decodePayload('aGk='), new Uint8Array([104, 105]))
   assert.deepEqual(decodePayload(''), new Uint8Array())
+})
+
+test('incremental load does not cancel an in-flight full reload', () => {
+  let generation = 0
+  const initial = messageLoadGeneration(generation, true)
+  generation = initial
+  const reset = messageLoadGeneration(generation, true)
+  generation = reset
+  const incremental = messageLoadGeneration(generation, false)
+  generation = incremental
+
+  assert.equal(messageLoadCurrent(reset, generation, 'a', 'a'), true)
+  assert.equal(messageLoadCurrent(incremental, generation, 'a', 'a'), true)
+  assert.equal(messageLoadCurrent(initial, generation, 'a', 'a'), false)
+
+  const gapRefetch = messageLoadGeneration(generation, true)
+  generation = gapRefetch
+  assert.equal(messageLoadCurrent(incremental, generation, 'a', 'a'), false)
+  assert.equal(messageLoadCurrent(reset, generation, 'a', 'a'), false)
+  assert.equal(messageLoadCurrent(gapRefetch, generation, 'a', 'a'), true)
+  assert.equal(messageLoadCurrent(gapRefetch, generation, 'a', 'b'), false)
 })

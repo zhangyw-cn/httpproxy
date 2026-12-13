@@ -3,7 +3,15 @@ import { fetchWSMessages, subscribeFlowEvents } from '../api'
 import { formatStarted, statusCell } from '../columns'
 import { displayBody, headersCopyText, queryParams } from '../detailView'
 import type { Flow, Header, WSMessage } from '../types'
-import { decodePayload, directionLabel, formatHex, opcodeLabel, showDropped } from '../wsMessages'
+import {
+  decodePayload,
+  directionLabel,
+  formatHex,
+  messageLoadCurrent,
+  messageLoadGeneration,
+  opcodeLabel,
+  showDropped,
+} from '../wsMessages'
 import { formatSize } from './FlowTable'
 
 type Tab = 'headers' | 'request' | 'response' | 'messages'
@@ -191,16 +199,19 @@ export default function FlowDetail({ flow, loading, dock, onToggleDock }: Props)
     if (!flow?.websocket || !flow.id) return
     const id = flow.id
     const load = (after?: number) => {
-      const my = ++loadGen.current
+      const my = messageLoadGeneration(loadGen.current, after == null)
+      loadGen.current = my
       void (async () => {
         try {
           let page = await fetchWSMessages(id, after)
-          if (loadGen.current !== my || activeKeyRef.current !== id) return
+          if (!messageLoadCurrent(my, loadGen.current, id, activeKeyRef.current)) return
           const incoming = page.messages
           const gap = after != null && !page.reset && hasGap(maxSeq(messagesRef.current), incoming)
           if (gap) {
+            const requestGen = messageLoadGeneration(loadGen.current, true)
+            loadGen.current = requestGen
             page = await fetchWSMessages(id)
-            if (loadGen.current !== my || activeKeyRef.current !== id) return
+            if (!messageLoadCurrent(requestGen, loadGen.current, id, activeKeyRef.current)) return
           }
           if (after == null || page.reset || gap) {
             const next = bySeq(page.messages)
@@ -237,7 +248,7 @@ export default function FlowDetail({ flow, loading, dock, onToggleDock }: Props)
       }
     })
     return () => {
-      loadGen.current += 1
+      loadGen.current = messageLoadGeneration(loadGen.current, true)
       stop()
     }
   }, [flow?.id, flow?.websocket])
