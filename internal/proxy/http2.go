@@ -1,12 +1,19 @@
 package proxy
 
 import (
+	"bufio"
+	"context"
+	"crypto/rand"
 	"crypto/tls"
+	"encoding/base64"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptrace"
+	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	_ "unsafe"
@@ -182,6 +189,26 @@ func (p *Proxy) handleHTTP2WebSocket(w http.ResponseWriter, req *http.Request, c
 		return
 	}
 
+	// Browsers that see SETTINGS_ENABLE_CONNECT_PROTOCOL open websockets as
+	// HTTP/2 extended CONNECT. Dial once and read ALPN before any request
+	// bytes: h2 keeps extended CONNECT, and anything else becomes an
+	// HTTP/1.1 Upgrade on this same connection.
+	conn, err := p.dialUpstreamTLS(req.Context(), req.URL, upstreamSNI)
+	if err != nil {
+		if record {
+			p.failUpstream(rec, err)
+		}
+		http.Error(w, "Bad Gateway", http.StatusBadGateway)
+		return
+	}
+	if conn.ConnectionState().NegotiatedProtocol == "h2" {
+		p.websocketExtendedConnect(w, req, conn, rec, record)
+		return
+	}
+	p.websocketHTTP1Upgrade(w, req, conn, rec, record)
+}
+
+func (p *Proxy) websocketExtendedConnect(w http.ResponseWriter, req *http.Request, conn *tls.Conn, rec *flowRecord, record bool) {
 	upstreamURL := *req.URL
 	header := req.Header.Clone()
 	if header == nil {
@@ -205,7 +232,7 @@ func (p *Proxy) handleHTTP2WebSocket(w http.ResponseWriter, req *http.Request, c
 		},
 	}))
 
-	resp, err := p.roundTrip(upReq, upstreamSNI)
+	resp, err := p.roundTripTLSConn(upReq, conn)
 	if err != nil {
 		_ = bodyWriter.CloseWithError(err)
 		if record {
@@ -236,42 +263,109 @@ func (p *Proxy) handleHTTP2WebSocket(w http.ResponseWriter, req *http.Request, c
 		return
 	}
 
-	rc := http.NewResponseController(w)
-	if err := rc.EnableFullDuplex(); err != nil {
-		_ = bodyWriter.CloseWithError(err)
+	p.relayWebSocket(w, req.Body, resp.Body, bodyWriter, resp.Header, resp.StatusCode, rec, record)
+}
+
+func (p *Proxy) websocketHTTP1Upgrade(w http.ResponseWriter, req *http.Request, conn net.Conn, rec *flowRecord, record bool) {
+	defer conn.Close()
+
+	upReq, err := http1WebSocketRequest(req)
+	if err != nil {
 		if record {
 			p.failUpstream(rec, err)
 		}
 		http.Error(w, "Bad Gateway", http.StatusBadGateway)
 		return
 	}
-	copyResponseHeaders(w, resp.Header)
-	w.WriteHeader(resp.StatusCode)
-	if err := rc.Flush(); err != nil {
-		_ = bodyWriter.CloseWithError(err)
+	if err := upReq.Write(conn); err != nil {
+		if record {
+			p.failUpstream(rec, err)
+		}
+		http.Error(w, "Bad Gateway", http.StatusBadGateway)
+		return
+	}
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, upReq)
+	if err != nil {
+		if record {
+			p.failUpstream(rec, err)
+		}
+		http.Error(w, "Bad Gateway", http.StatusBadGateway)
+		return
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		// Hop-by-hop fields, especially Connection: close, must not be written
+		// on the browser's HTTP/2 stream.
+		out := stripHopAndPseudo(resp.Header)
 		if rec != nil {
 			rec.mu.Lock()
 			rec.f.StatusCode = resp.StatusCode
-			rec.f.RespHeaders = copyHeaders(resp.Header)
+			rec.f.RespHeaders = copyHeaders(out)
+			rec.mu.Unlock()
+		}
+		copyResponseHeaders(w, out)
+		w.WriteHeader(resp.StatusCode)
+		writeErr := copyAndFlush(w, resp.Body)
+		if writeErr != nil {
+			_, _ = io.Copy(io.Discard, resp.Body)
+		}
+		if record {
+			p.finishRecord(rec, out, nil)
+		}
+		return
+	}
+
+	// Extended CONNECT success is 200, not the upstream 101. Hop-by-hop
+	// upgrade headers are not valid on the HTTP/2 response.
+	hdr := stripHopAndPseudo(resp.Header)
+	// A length on the HTTP/2 200 would end the stream before the frames.
+	hdr.Del("Content-Length")
+	upstream := readerCloser{Reader: br, close: conn.Close}
+	p.relayWebSocket(w, req.Body, upstream, nopCloserWriter{Writer: conn}, hdr, http.StatusOK, rec, record)
+}
+
+// relayWebSocket writes status to the browser and copies websocket frames
+// unchanged in both directions. upWrite is closed when the client body ends;
+// upRead is closed to unblock the other copy.
+func (p *Proxy) relayWebSocket(w http.ResponseWriter, clientBody io.ReadCloser, upRead io.ReadCloser, upWrite io.WriteCloser, header http.Header, status int, rec *flowRecord, record bool) {
+	rc := http.NewResponseController(w)
+	if err := rc.EnableFullDuplex(); err != nil {
+		closeWrite(upWrite, err)
+		if record {
+			p.failUpstream(rec, err)
+		}
+		http.Error(w, "Bad Gateway", http.StatusBadGateway)
+		return
+	}
+	copyResponseHeaders(w, header)
+	w.WriteHeader(status)
+	if err := rc.Flush(); err != nil {
+		closeWrite(upWrite, err)
+		if rec != nil {
+			rec.mu.Lock()
+			rec.f.StatusCode = status
+			rec.f.RespHeaders = copyHeaders(header)
 			if rec.f.Error == "" {
 				rec.f.Error = err.Error()
 			}
 			rec.mu.Unlock()
-			p.finishRecord(rec, resp.Header, nil)
+			p.finishRecord(rec, header, nil)
 		}
 		return
 	}
 	if rec != nil {
 		rec.mu.Lock()
 		rec.f.WebSocket = true
-		rec.f.StatusCode = resp.StatusCode
-		rec.f.RespHeaders = copyHeaders(resp.Header)
+		rec.f.StatusCode = status
+		rec.f.RespHeaders = copyHeaders(header)
 		rec.mu.Unlock()
 		p.publishOpen(rec)
 		p.flushRecorder()
 	}
 
-	deflate := allowDeflate(resp.Header)
+	deflate := allowDeflate(header)
 	var clientParser, serverParser *wsframe.Parser
 	if rec != nil {
 		clientParser = wsframe.New(wsframe.SideClient, deflate)
@@ -281,31 +375,225 @@ func (p *Proxy) handleHTTP2WebSocket(w http.ResponseWriter, req *http.Request, c
 	dst := wsFlushWriter{ResponseWriter: w}
 	done := make(chan struct{}, 2)
 	go func() {
-		body := req.Body
+		body := clientBody
 		if body == nil {
 			body = http.NoBody
 		}
-		p.copyWS(bodyWriter, body, clientParser, rec, flow.WSClient, &quiet)
-		_ = bodyWriter.Close()
+		p.copyWS(upWrite, body, clientParser, rec, flow.WSClient, &quiet)
+		_ = upWrite.Close()
 		done <- struct{}{}
 	}()
 	go func() {
-		p.copyWS(dst, resp.Body, serverParser, rec, flow.WSServer, &quiet)
+		p.copyWS(dst, upRead, serverParser, rec, flow.WSServer, &quiet)
 		done <- struct{}{}
 	}()
 	<-done
 	// The other direction is still copying. Closing here only unblocks it;
 	// FinishedAt is set after that copy returns.
 	quiet.Store(true)
-	_ = bodyWriter.Close()
-	_ = resp.Body.Close()
-	if req.Body != nil {
-		_ = req.Body.Close()
+	_ = upWrite.Close()
+	_ = upRead.Close()
+	if clientBody != nil {
+		_ = clientBody.Close()
 	}
 	<-done
 	if record {
-		p.finishRecord(rec, resp.Header, nil)
+		p.finishRecord(rec, header, nil)
 	}
+}
+
+// dialUpstreamTLS dials with dialContext and the proxy's upstream TLS config.
+// ServerName follows roundTrip: UpstreamTLS, unless upstreamSNI names a
+// different host than the dial target.
+func (p *Proxy) dialUpstreamTLS(ctx context.Context, u *url.URL, upstreamSNI string) (*tls.Conn, error) {
+	addr := upstreamDialAddr(u)
+	if addr == "" {
+		return nil, errors.New("missing upstream address")
+	}
+	raw, err := p.dialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	host := ""
+	if u != nil {
+		host = u.Host
+	}
+	tc := tls.Client(raw, p.upstreamClientTLS(host, upstreamSNI))
+	hsCtx, cancel := context.WithTimeout(ctx, tlsHandshakeTimeout)
+	defer cancel()
+	if err := tc.HandshakeContext(hsCtx); err != nil {
+		_ = raw.Close()
+		return nil, err
+	}
+	return tc, nil
+}
+
+func (p *Proxy) upstreamClientTLS(dialHost, upstreamSNI string) *tls.Config {
+	cfg := p.baseTLS()
+	sniHost := hostWithoutPort(upstreamSNI)
+	name := hostWithoutPort(dialHost)
+	if sniHost != "" && !strings.EqualFold(sniHost, name) {
+		cfg.ServerName = sniHost
+	} else if cfg.ServerName == "" {
+		cfg.ServerName = name
+	}
+	cfg.NextProtos = []string{"h2", "http/1.1"}
+	cfg.ClientSessionCache = p.sessionCache()
+	return cfg
+}
+
+// roundTripTLSConn runs req on a connection whose handshake already finished.
+// A second dial would be a different peer connection, so the transport is
+// handed this conn once.
+func (p *Proxy) roundTripTLSConn(req *http.Request, conn *tls.Conn) (*http.Response, error) {
+	tr := p.buildTransport(p.baseTLS(), 1, 1)
+	var mu sync.Mutex
+	pending := net.Conn(conn)
+	tr.DialTLSContext = func(context.Context, string, string) (net.Conn, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if pending == nil {
+			return nil, errors.New("websocket: upstream connection already used")
+		}
+		c := pending
+		pending = nil
+		return c, nil
+	}
+	resp, err := tr.RoundTrip(req)
+	if err != nil {
+		tr.CloseIdleConnections()
+		_ = conn.Close()
+		return nil, err
+	}
+	resp.Body = &idleCloseBody{ReadCloser: resp.Body, after: func() {
+		tr.CloseIdleConnections()
+		_ = conn.Close()
+	}}
+	return resp, nil
+}
+
+func upstreamDialAddr(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	host := u.Hostname()
+	if host == "" {
+		return ""
+	}
+	port := u.Port()
+	if port == "" {
+		switch u.Scheme {
+		case "http":
+			port = "80"
+		default:
+			port = "443"
+		}
+	}
+	return net.JoinHostPort(host, port)
+}
+
+func http1WebSocketRequest(req *http.Request) (*http.Request, error) {
+	header, err := http1WebSocketHeader(req.Header)
+	if err != nil {
+		return nil, err
+	}
+	u := url.URL{}
+	if req.URL != nil {
+		u = *req.URL
+	}
+	host := req.Host
+	if host == "" {
+		host = u.Host
+	}
+	return &http.Request{
+		Method:     http.MethodGet,
+		URL:        &u,
+		Host:       host,
+		Header:     header,
+		Proto:      "HTTP/1.1",
+		ProtoMajor: 1,
+		ProtoMinor: 1,
+	}, nil
+}
+
+func http1WebSocketHeader(src http.Header) (http.Header, error) {
+	dst := make(http.Header)
+	for name, values := range src {
+		if strings.HasPrefix(name, ":") {
+			continue
+		}
+		for _, value := range values {
+			dst.Add(name, value)
+		}
+	}
+	removeHopHeaders(dst)
+	dst.Del("Content-Length")
+	var key [16]byte
+	if _, err := rand.Read(key[:]); err != nil {
+		return nil, err
+	}
+	dst.Set("Upgrade", "websocket")
+	dst.Set("Connection", "Upgrade")
+	dst.Set("Sec-WebSocket-Version", "13")
+	dst.Set("Sec-WebSocket-Key", base64.StdEncoding.EncodeToString(key[:]))
+	return dst, nil
+}
+
+func stripHopAndPseudo(h http.Header) http.Header {
+	out := h.Clone()
+	if out == nil {
+		out = make(http.Header)
+	}
+	removeHopHeaders(out)
+	for name := range out {
+		if strings.HasPrefix(name, ":") {
+			out.Del(name)
+		}
+	}
+	return out
+}
+
+func closeWrite(w io.WriteCloser, err error) {
+	if err != nil {
+		if c, ok := w.(interface{ CloseWithError(error) error }); ok {
+			_ = c.CloseWithError(err)
+			return
+		}
+	}
+	_ = w.Close()
+}
+
+type nopCloserWriter struct{ io.Writer }
+
+func (nopCloserWriter) Close() error { return nil }
+
+type readerCloser struct {
+	io.Reader
+	close func() error
+}
+
+func (r readerCloser) Close() error {
+	if r.close == nil {
+		return nil
+	}
+	return r.close()
+}
+
+type idleCloseBody struct {
+	io.ReadCloser
+	once  sync.Once
+	after func()
+	err   error
+}
+
+func (b *idleCloseBody) Close() error {
+	b.once.Do(func() {
+		b.err = b.ReadCloser.Close()
+		if b.after != nil {
+			b.after()
+		}
+	})
+	return b.err
 }
 
 func copyResponseHeaders(w http.ResponseWriter, header http.Header) {

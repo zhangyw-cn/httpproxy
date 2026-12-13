@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -374,5 +375,119 @@ func TestHTTP2WebSocketUpstreamReject(t *testing.T) {
 	msgs, _, found := st.WSMessages(f.ID, 0, false)
 	if !found || len(msgs) != 0 {
 		t.Fatalf("messages found=%t len=%d", found, len(msgs))
+	}
+}
+
+func TestHTTP2WebSocketFallsBackToUpgrade(t *testing.T) {
+	var method atomic.Value
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		method.Store(r.Method)
+		if r.ProtoMajor != 1 {
+			t.Errorf("upstream protocol = %s, want HTTP/1.x", r.Proto)
+			http.Error(w, "http2", http.StatusHTTPVersionNotSupported)
+			return
+		}
+		if r.Method != http.MethodGet || !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") || r.Header.Get("Sec-WebSocket-Key") == "" {
+			http.Error(w, "bad upgrade", http.StatusBadRequest)
+			return
+		}
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			t.Errorf("response writer cannot hijack")
+			http.Error(w, "no hijack", http.StatusInternalServerError)
+			return
+		}
+		conn, bufrw, err := hj.Hijack()
+		if err != nil {
+			t.Errorf("Hijack: %v", err)
+			return
+		}
+		defer conn.Close()
+		if _, err := bufrw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"); err != nil {
+			return
+		}
+		if err := bufrw.Flush(); err != nil {
+			return
+		}
+		buf := make([]byte, 32<<10)
+		for {
+			n, err := bufrw.Read(buf)
+			if n > 0 {
+				if _, werr := bufrw.Write(buf[:n]); werr != nil {
+					return
+				}
+				if ferr := bufrw.Flush(); ferr != nil {
+					return
+				}
+			}
+			if err != nil {
+				return
+			}
+		}
+	}))
+	upstream.Config.TLSNextProto = map[string]func(*http.Server, *tls.Conn, http.Handler){}
+	upstream.TLS = &tls.Config{NextProtos: []string{"http/1.1"}}
+	upstream.StartTLS()
+	defer upstream.Close()
+
+	manager, roots := newCA(t)
+	st := store.New(10)
+	sink := &h2StoreSink{st: st}
+	p := startH2Proxy(t, sink, manager)
+	p.SetWSRecorder(st)
+	setDecryptAll(t, p)
+
+	target := upstream.Listener.Addr().String()
+	cc := dialH2(t, p, &tls.Config{RootCAs: roots}, target)
+
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	req, err := http.NewRequest(http.MethodConnect, "https://"+target+"/", pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set(":protocol", "websocket")
+
+	resp, err := cc.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	if got, _ := method.Load().(string); got != http.MethodGet {
+		t.Fatalf("upstream method = %q, want GET", got)
+	}
+
+	frame := maskedTextFrame("yo")
+	if _, err := pw.Write(frame); err != nil {
+		t.Fatal(err)
+	}
+	echo := make([]byte, len(frame))
+	if _, err := io.ReadFull(resp.Body, echo); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(echo, frame) {
+		t.Fatalf("echo = %x, want %x", echo, frame)
+	}
+
+	if err := pw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := resp.Body.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	finished := waitH2Flow(t, sink, func(f flow.Flow) bool {
+		return f.WebSocket && f.StatusCode == http.StatusOK && !f.FinishedAt.IsZero()
+	})
+	msgs, _, found := st.WSMessages(finished.ID, 0, false)
+	if !found || len(msgs) != 1 {
+		t.Fatalf("messages found=%t len=%d", found, len(msgs))
+	}
+	msg := msgs[0]
+	if msg.Direction != flow.WSClient || msg.Opcode != flow.WSText || string(msg.Payload) != "yo" {
+		t.Fatalf("message dir=%s opcode=%s payload=%q", msg.Direction, msg.Opcode, msg.Payload)
 	}
 }
