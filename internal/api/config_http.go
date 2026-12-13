@@ -180,6 +180,10 @@ func writeConfigError(w http.ResponseWriter, err error) {
 		status, msg = http.StatusBadRequest, "主机规则重复"
 	case errors.Is(err, config.ErrHostsProfile):
 		status, msg = http.StatusBadRequest, "Hosts 配置名必须是字符串"
+	case errors.Is(err, config.ErrCaptureWSPing):
+		status, msg = http.StatusBadRequest, "记录 Ping/Pong 必须是布尔值"
+	case errors.Is(err, config.ErrMaxWSMessages):
+		status, msg = http.StatusBadRequest, "WebSocket 消息条数必须是大于等于 1 的整数"
 	case errors.Is(err, config.ErrMissingField):
 		status, msg = http.StatusBadRequest, "配置缺少字段"
 	case errors.Is(err, config.ErrUnknownField):

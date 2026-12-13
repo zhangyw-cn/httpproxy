@@ -143,6 +143,8 @@ func (s *Session) saveLocked(next Values, apply func(Applied)) (Applied, error) 
 	s.runtime.CaptureHTTPS = next.CaptureHTTPS
 	s.runtime.CaptureHosts = cloneHosts(next.CaptureHosts)
 	s.runtime.HostsProfile = next.HostsProfile
+	s.runtime.CaptureWSPing = next.CaptureWSPing
+	s.runtime.MaxWSMessages = next.MaxWSMessages
 	applied.Runtime = s.runtime
 	if apply != nil {
 		apply(applied)

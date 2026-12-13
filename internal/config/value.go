@@ -15,16 +15,18 @@ import (
 )
 
 type Values struct {
-	Proxy        string   `json:"proxy" yaml:"proxy"`
-	UI           string   `json:"ui" yaml:"ui"`
-	MaxFlows     int      `json:"max_flows" yaml:"max_flows"`
-	MaxBody      int64    `json:"max_body" yaml:"max_body"`
-	Theme        string   `json:"theme" yaml:"theme"`
-	Capture      bool     `json:"capture" yaml:"capture"`
-	CaptureEmpty string   `json:"capture_empty" yaml:"capture_empty"`
-	CaptureHTTPS string   `json:"capture_https" yaml:"capture_https"`
-	CaptureHosts []string `json:"capture_hosts" yaml:"capture_hosts"`
-	HostsProfile string   `json:"hosts_profile" yaml:"hosts_profile"`
+	Proxy         string   `json:"proxy" yaml:"proxy"`
+	UI            string   `json:"ui" yaml:"ui"`
+	MaxFlows      int      `json:"max_flows" yaml:"max_flows"`
+	MaxBody       int64    `json:"max_body" yaml:"max_body"`
+	Theme         string   `json:"theme" yaml:"theme"`
+	Capture       bool     `json:"capture" yaml:"capture"`
+	CaptureEmpty  string   `json:"capture_empty" yaml:"capture_empty"`
+	CaptureHTTPS  string   `json:"capture_https" yaml:"capture_https"`
+	CaptureHosts  []string `json:"capture_hosts" yaml:"capture_hosts"`
+	HostsProfile  string   `json:"hosts_profile" yaml:"hosts_profile"`
+	CaptureWSPing bool     `json:"capture_ws_ping" yaml:"capture_ws_ping"`
+	MaxWSMessages int      `json:"max_ws_messages" yaml:"max_ws_messages"`
 }
 
 var (
@@ -45,33 +47,39 @@ var (
 	ErrCaptureHost       = capture.ErrCaptureHost
 	ErrCaptureHostDup    = capture.ErrCaptureHostDup
 	ErrHostsProfile      = errors.New("hosts_profile must be a string")
+	ErrCaptureWSPing     = errors.New("capture_ws_ping must be a boolean")
+	ErrMaxWSMessages     = errors.New("max_ws_messages must be an integer >= 1")
 )
 
 var knownFields = map[string]struct{}{
-	"proxy":         {},
-	"ui":            {},
-	"max_flows":     {},
-	"max_body":      {},
-	"theme":         {},
-	"capture":       {},
-	"capture_empty": {},
-	"capture_https": {},
-	"capture_hosts": {},
-	"hosts_profile": {},
+	"proxy":           {},
+	"ui":              {},
+	"max_flows":       {},
+	"max_body":        {},
+	"theme":           {},
+	"capture":         {},
+	"capture_empty":   {},
+	"capture_https":   {},
+	"capture_hosts":   {},
+	"hosts_profile":   {},
+	"capture_ws_ping": {},
+	"max_ws_messages": {},
 }
 
 func Defaults() Values {
 	return Values{
-		Proxy:        "127.0.0.1:8080",
-		UI:           "127.0.0.1:8081",
-		MaxFlows:     1000,
-		MaxBody:      1048576,
-		Theme:        "dark",
-		Capture:      false,
-		CaptureEmpty: "all",
-		CaptureHTTPS: "decrypt",
-		CaptureHosts: []string{},
-		HostsProfile: "",
+		Proxy:         "127.0.0.1:8080",
+		UI:            "127.0.0.1:8081",
+		MaxFlows:      1000,
+		MaxBody:       1048576,
+		Theme:         "dark",
+		Capture:       false,
+		CaptureEmpty:  "all",
+		CaptureHTTPS:  "decrypt",
+		CaptureHosts:  []string{},
+		HostsProfile:  "",
+		CaptureWSPing: false,
+		MaxWSMessages: 1000,
 	}
 }
 
@@ -102,6 +110,8 @@ func ParseYAML(data []byte) (Values, error) {
 	out.CaptureEmpty = "all"
 	out.CaptureHTTPS = "decrypt"
 	out.CaptureHosts = []string{}
+	out.CaptureWSPing = false
+	out.MaxWSMessages = 1000
 
 	if n, ok := fields["proxy"]; ok && !isYAMLNull(n) {
 		s, err := yamlString(n)
@@ -184,6 +194,20 @@ func ParseYAML(data []byte) (Values, error) {
 			return Values{}, ErrHostsProfile
 		}
 		out.HostsProfile = s
+	}
+	if n, ok := fields["capture_ws_ping"]; ok && !isYAMLNull(n) {
+		b, err := yamlBool(n)
+		if err != nil {
+			return Values{}, ErrCaptureWSPing
+		}
+		out.CaptureWSPing = b
+	}
+	if n, ok := fields["max_ws_messages"]; ok && !isYAMLNull(n) {
+		v, err := yamlInt(n, strconv.IntSize)
+		if err != nil || v < 1 {
+			return Values{}, ErrMaxWSMessages
+		}
+		out.MaxWSMessages = int(v)
 	}
 	if _, err := capture.Compile(out.Capture, out.CaptureEmpty, out.CaptureHTTPS, out.CaptureHosts); err != nil {
 		return Values{}, err
@@ -300,11 +324,25 @@ func ParseJSON(data []byte) (Values, error) {
 		}
 		out.HostsProfile = s
 	}
+	if msg, ok := raw["capture_ws_ping"]; ok && !jsonNull(msg) {
+		var b bool
+		if err := json.Unmarshal(msg, &b); err != nil {
+			return Values{}, ErrCaptureWSPing
+		}
+		out.CaptureWSPing = b
+	}
+	if msg, ok := raw["max_ws_messages"]; ok && !jsonNull(msg) {
+		v, err := jsonInt(msg, strconv.IntSize)
+		if err != nil || v < 1 {
+			return Values{}, ErrMaxWSMessages
+		}
+		out.MaxWSMessages = int(v)
+	}
 	if _, err := capture.Compile(out.Capture, out.CaptureEmpty, out.CaptureHTTPS, out.CaptureHosts); err != nil {
 		return Values{}, err
 	}
 
-	for _, key := range []string{"proxy", "ui", "max_flows", "max_body", "theme", "capture", "capture_empty", "capture_https", "capture_hosts", "hosts_profile"} {
+	for _, key := range []string{"proxy", "ui", "max_flows", "max_body", "theme", "capture", "capture_empty", "capture_https", "capture_hosts", "hosts_profile", "capture_ws_ping", "max_ws_messages"} {
 		msg, ok := raw[key]
 		if !ok || jsonNull(msg) {
 			return Values{}, ErrMissingField
@@ -361,6 +399,16 @@ func MarshalYAML(v Values) []byte {
 	}
 	b.WriteString("hosts_profile: ")
 	b.WriteString(strconv.Quote(v.HostsProfile))
+	b.WriteByte('\n')
+	b.WriteString("capture_ws_ping: ")
+	if v.CaptureWSPing {
+		b.WriteString("true")
+	} else {
+		b.WriteString("false")
+	}
+	b.WriteByte('\n')
+	b.WriteString("max_ws_messages: ")
+	b.WriteString(strconv.FormatInt(int64(v.MaxWSMessages), 10))
 	b.WriteByte('\n')
 	return []byte(b.String())
 }
