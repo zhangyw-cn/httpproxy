@@ -5,6 +5,7 @@ import {
   COLUMN_STORAGE_KEY,
   DEFAULT_VISIBLE,
   activeColumns,
+  detailRefreshStamp,
   flowCell,
   formatStarted,
   loadVisible,
@@ -202,6 +203,21 @@ describe('flowCell', () => {
     assert.deepEqual(flowCell('time', flow({ status_code: 0 }), format), { text: '…' })
     assert.equal(flowCell('time', flow({ status_code: 0, error: 'boom' }), format).text, 'T1500')
     assert.equal(flowCell('started', flow(), format).text, formatStarted('2026-10-22T01:02:03.006Z'))
+  })
+})
+
+describe('detailRefreshStamp', () => {
+  it('changes when a websocket ends even if duration stays zero', () => {
+    const open = {
+      status_code: 200,
+      resp_size: 0,
+      duration_ms: 0,
+      websocket: true,
+      finished_at: '',
+    }
+    const closed = { ...open, finished_at: '2026-12-13T00:00:00.000Z' }
+    assert.notEqual(detailRefreshStamp(open), detailRefreshStamp(closed))
+    assert.notEqual(detailRefreshStamp(open), detailRefreshStamp({ ...open, websocket: false }))
   })
 })
 

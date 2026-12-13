@@ -3,6 +3,11 @@ export function messageLoadGeneration(current: number, fullReload: boolean): num
   return fullReload ? current + 1 : current
 }
 
+/** Seq passed as `after` for a ws.message event. An empty list uses 0 so the fetch stays incremental. */
+export function messageEventAfter(messages: { seq: number }[]): number {
+  return followUpAfter(messages)
+}
+
 /** Seq to pass as `after` once a full snapshot is applied. Empty lists use 0, and that fetch stays incremental. */
 export function followUpAfter(messages: { seq: number }[]): number {
   let max = 0

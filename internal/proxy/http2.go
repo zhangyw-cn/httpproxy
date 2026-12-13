@@ -294,6 +294,20 @@ func extendedConnectUnsupported(err error) bool {
 func (p *Proxy) websocketHTTP1Upgrade(w http.ResponseWriter, req *http.Request, conn net.Conn, rec *flowRecord, record bool) {
 	defer conn.Close()
 
+	if strings.TrimSpace(req.Header.Get("Sec-WebSocket-Key")) == "" {
+		if rec != nil {
+			rec.mu.Lock()
+			rec.f.StatusCode = http.StatusBadRequest
+			if rec.f.Error == "" {
+				rec.f.Error = "websocket: missing Sec-WebSocket-Key"
+			}
+			rec.mu.Unlock()
+			p.finishRecord(rec, nil, nil)
+		}
+		http.Error(w, "Bad Request", http.StatusBadRequest)
+		return
+	}
+
 	upReq, err := http1WebSocketRequest(req)
 	if err != nil {
 		if record {

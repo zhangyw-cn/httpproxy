@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { clearFlows, connectFlowsWS, getConfig, getFlow, listFlows, putCapture } from './api'
-import { loadVisible, normalizeVisible, saveVisible } from './columns'
+import { detailRefreshStamp, loadVisible, normalizeVisible, saveVisible } from './columns'
 import ActivityBar from './components/ActivityBar'
 import CapturePane from './components/CapturePane'
 import HomePane from './components/HomePane'
@@ -132,7 +132,7 @@ export default function App() {
   }, [refetch])
 
   const selected = flows.find((f) => f.id === selectedId)
-  const selectedStamp = selected ? `${selected.status_code}|${selected.resp_size}|${selected.duration_ms}|${selected.error ?? ''}` : ''
+  const selectedStamp = selected ? detailRefreshStamp(selected) : ''
   useEffect(() => {
     if (!selectedId) {
       setDetail(null)

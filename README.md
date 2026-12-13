@@ -7,11 +7,15 @@ no CA certificate needed. Turn capture on and it also acts as a view-only
 man-in-the-middle debugging proxy that records requests and responses in memory
 and displays them in an embedded web UI.
 
-`httpproxy` never modifies requests or responses, and it does not replay or
-persist captured traffic. Hosts overrides do change one thing: where the proxy
-dials upstream. A matching domain is sent to the IP you configure, while the
-original host name, `Host` header, TLS SNI, and certificate validation stay
-unchanged.
+`httpproxy` forwards ordinary requests, responses, and WebSocket data frames
+unchanged, and it does not replay or persist captured traffic. When a browser
+opens a WebSocket with HTTP/2 extended CONNECT and the upstream does not accept
+that, the proxy translates the handshake into an HTTP/1.1 Upgrade: it sends a
+new `Sec-WebSocket-Key` upstream and returns `Sec-WebSocket-Accept` for the
+browser's key. A browser request without that key is rejected. Hosts overrides
+do change one thing: where the proxy dials upstream. A matching domain is sent
+to the IP you configure, while the original host name, `Host` header, TLS SNI,
+and certificate validation stay unchanged.
 
 > Capture is optional. When it is on, HTTPS inspection requires trusting a
 > locally generated CA certificate. Only install that CA on development machines

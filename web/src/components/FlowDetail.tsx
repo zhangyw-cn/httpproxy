@@ -10,6 +10,7 @@ import {
   followUpAction,
   followUpAfter,
   formatHex,
+  messageEventAfter,
   messageLoadCurrent,
   messageLoadGeneration,
   opcodeLabel,
@@ -268,8 +269,7 @@ export default function FlowDetail({ flow, loading, dock, onToggleDock }: Props)
         return
       }
       if (ev.type === 'ws.message') {
-        const max = followUpAfter(messagesRef.current)
-        load(max > 0 ? max : undefined)
+        load(messageEventAfter(messagesRef.current))
       }
     })
     return () => {

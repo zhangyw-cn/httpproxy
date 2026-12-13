@@ -149,3 +149,21 @@ export function activeColumns(visible: string[]): ColumnDef[] {
 export function tableMinWidth(visible: string[]): number {
   return activeColumns(visible).reduce((sum, c) => sum + (typeof c.width === 'number' ? c.width : 160), 0)
 }
+
+export function detailRefreshStamp(flow: {
+  status_code: number
+  resp_size: number
+  duration_ms: number
+  error?: string
+  finished_at?: string
+  websocket?: boolean
+}): string {
+  return [
+    flow.status_code,
+    flow.resp_size,
+    flow.duration_ms,
+    flow.error ?? '',
+    flow.finished_at ?? '',
+    flow.websocket ? '1' : '0',
+  ].join('|')
+}

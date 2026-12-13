@@ -8,6 +8,7 @@ import {
   appendMessages,
   followUpAction,
   followUpAfter,
+  messageEventAfter,
   messageLoadCurrent,
   messageLoadGeneration,
   opcodeLabel,
@@ -71,6 +72,12 @@ test('reset follow-up replaces and a non-reset page without a gap appends', () =
   assert.equal(followUpAction(true, false), 'replace')
   assert.equal(followUpAction(false, false), 'append')
   assert.equal(followUpAction(false, true), 'refetch')
+})
+
+test('a message event on an empty list stays incremental', () => {
+  assert.equal(messageEventAfter([]), 0)
+  assert.equal(messageEventAfter([{ seq: 4 }]), 4)
+  assert.equal(messageLoadGeneration(3, false), 3)
 })
 
 test('late full reload follow-up appends newer messages without advancing generation', () => {

@@ -651,6 +651,53 @@ func TestHTTP2WebSocketFallsBackToUpgrade(t *testing.T) {
 	}
 }
 
+func TestHTTP2WebSocketFallbackMissingKey(t *testing.T) {
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("upstream saw %s without a browser key", r.Method)
+	}))
+	upstream.Config.TLSNextProto = map[string]func(*http.Server, *tls.Conn, http.Handler){}
+	upstream.TLS = &tls.Config{NextProtos: []string{"http/1.1"}}
+	upstream.StartTLS()
+	defer upstream.Close()
+
+	manager, roots := newCA(t)
+	st := store.New(10)
+	sink := &h2StoreSink{st: st}
+	p := startH2Proxy(t, sink, manager)
+	p.SetWSRecorder(st)
+	setDecryptAll(t, p)
+
+	target := upstream.Listener.Addr().String()
+	cc := dialH2(t, p, &tls.Config{RootCAs: roots}, target)
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	req, err := http.NewRequest(http.MethodConnect, "https://"+target+"/", pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set(":protocol", "websocket")
+
+	resp, err := cc.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", resp.StatusCode)
+	}
+	if resp.Header.Get("Sec-WebSocket-Accept") != "" {
+		t.Fatalf("Accept = %q", resp.Header.Get("Sec-WebSocket-Accept"))
+	}
+	finished := waitH2Flow(t, sink, func(f flow.Flow) bool { return !f.FinishedAt.IsZero() })
+	if finished.WebSocket || finished.StatusCode != http.StatusBadRequest {
+		t.Fatalf("flow websocket=%v status=%d", finished.WebSocket, finished.StatusCode)
+	}
+	msgs, _, found := st.WSMessages(finished.ID, 0, false)
+	if !found || len(msgs) != 0 {
+		t.Fatalf("messages found=%t len=%d", found, len(msgs))
+	}
+}
+
 func TestHTTP2WebSocketFallbackCancel(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
