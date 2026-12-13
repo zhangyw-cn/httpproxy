@@ -5,6 +5,8 @@ import {
   directionLabel,
   displayDuration,
   formatHex,
+  appendMessages,
+  followUpAfter,
   messageLoadCurrent,
   messageLoadGeneration,
   opcodeLabel,
@@ -61,4 +63,34 @@ test('incremental load does not cancel an in-flight full reload', () => {
   assert.equal(messageLoadCurrent(reset, generation, 'a', 'a'), false)
   assert.equal(messageLoadCurrent(gapRefetch, generation, 'a', 'a'), true)
   assert.equal(messageLoadCurrent(gapRefetch, generation, 'a', 'b'), false)
+})
+
+test('late full reload follow-up appends newer messages without advancing generation', () => {
+  let generation = 0
+  const full = messageLoadGeneration(generation, true)
+  generation = full
+  const applied = [{ seq: 1 }]
+  const after = followUpAfter(applied)
+  assert.equal(after, 1)
+  assert.equal(followUpAfter([]), 0)
+
+  const follow = messageLoadGeneration(generation, false)
+  generation = follow
+  assert.equal(follow, full)
+  assert.equal(messageLoadCurrent(follow, generation, 'a', 'a'), true)
+
+  const kept = appendMessages(applied, [{ seq: 1 }, { seq: 2 }])
+  assert.deepEqual(
+    kept.map((message) => message.seq),
+    [1, 2],
+  )
+
+  const newer = messageLoadGeneration(generation, true)
+  generation = newer
+  assert.equal(messageLoadCurrent(follow, generation, 'a', 'a'), false)
+  assert.equal(messageLoadCurrent(newer, generation, 'a', 'a'), true)
+
+  const incremental = messageLoadGeneration(full, false)
+  assert.equal(incremental, full)
+  assert.equal(messageLoadCurrent(full, incremental, 'a', 'a'), true)
 })

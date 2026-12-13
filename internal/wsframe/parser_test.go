@@ -1,8 +1,10 @@
 package wsframe
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
+	"runtime"
 	"testing"
 )
 
@@ -356,6 +358,45 @@ func TestExtendedLengthAndForeignMaskKey(t *testing.T) {
 	}
 	if len(last) != 1 || string(last[0].Payload) != "ok" {
 		t.Fatalf("%+v", last)
+	}
+}
+
+func TestDataFrameAboveMaxDoesNotAllocateDeclaredLength(t *testing.T) {
+	p := New(SideServer, false)
+	p.SetMaxPayload(4)
+	const declared = 200
+	payload := bytes.Repeat([]byte{'a'}, declared)
+	payload[declared-1] = 0xff
+	raw := frame(true, 0, 0x1, false, payload)
+	// 126-form header is 4 bytes. Keep the declared tail out of this feed.
+	head := append([]byte(nil), raw[:4+6]...)
+	if len(p.Feed(head)) != 0 {
+		t.Fatal("partial frame emitted")
+	}
+	if !p.frameOn || p.msgSize != 6 || len(p.msgPayload) != 4 || p.frameRemain != declared-6 || len(p.buf) != 0 {
+		t.Fatalf("streaming state on=%v size=%d kept=%d remain=%d buf=%d", p.frameOn, p.msgSize, len(p.msgPayload), p.frameRemain, len(p.buf))
+	}
+
+	ev := p.Feed(raw[4+6:])
+	if len(ev) != 1 || ev[0].Size != declared || len(ev[0].Payload) != 4 || string(ev[0].Payload) != "aaaa" || !ev[0].Truncated || !ev[0].InvalidUTF8 {
+		t.Fatalf("%+v", ev)
+	}
+
+	const plen = 1 << 20
+	big := frame(true, 0, 0x1, false, bytes.Repeat([]byte{'b'}, plen))
+	limited := New(SideServer, false)
+	limited.SetMaxPayload(8)
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	got := limited.Feed(big)
+	runtime.ReadMemStats(&after)
+	delta := after.TotalAlloc - before.TotalAlloc
+	if delta > uint64(len(big))+256<<10 {
+		t.Fatalf("allocated %d for declared payload %d", delta, plen)
+	}
+	if len(got) != 1 || got[0].Size != plen || len(got[0].Payload) != 8 || !got[0].Truncated || got[0].InvalidUTF8 {
+		t.Fatalf("%+v", got)
 	}
 }
 

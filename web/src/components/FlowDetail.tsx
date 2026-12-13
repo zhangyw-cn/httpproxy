@@ -4,8 +4,10 @@ import { formatStarted, statusCell } from '../columns'
 import { displayBody, headersCopyText, queryParams } from '../detailView'
 import type { Flow, Header, WSMessage } from '../types'
 import {
+  appendMessages,
   decodePayload,
   directionLabel,
+  followUpAfter,
   formatHex,
   messageLoadCurrent,
   messageLoadGeneration,
@@ -76,12 +78,6 @@ function messageBody(message: WSMessage, mode: BodyMode): string {
   const bytes = payloadBytes(message.payload)
   if (isPlainText(message)) return displayBody(utf8Text(bytes), null, mode)
   return formatHex(bytes)
-}
-
-function maxSeq(list: { seq: number }[]): number {
-  let max = 0
-  for (const message of list) if (message.seq > max) max = message.seq
-  return max
 }
 
 function hasGap(prevMax: number, incoming: { seq: number }[]): boolean {
@@ -198,38 +194,61 @@ export default function FlowDetail({ flow, loading, dock, onToggleDock }: Props)
   useEffect(() => {
     if (!flow?.websocket || !flow.id) return
     const id = flow.id
+    const replaceMessages = (list: WSMessage[], reset: boolean) => {
+      const next = bySeq(list)
+      messagesRef.current = next
+      setMessages(next)
+      setPageReset(reset)
+      setSelectedSeq((cur) => (cur != null && next.some((message) => message.seq === cur) ? cur : null))
+    }
+    const appendPage = (incoming: WSMessage[]) => {
+      const next = appendMessages(messagesRef.current, incoming)
+      if (next.length === messagesRef.current.length) return
+      messagesRef.current = next
+      setMessages(next)
+      setSelectedSeq((cur) => (cur != null && next.some((message) => message.seq === cur) ? cur : null))
+    }
+    // Declared before the functions that call each other. Both run only after load() starts.
+    let catchUp: (gen: number) => Promise<void>
+    let refetchFull: () => Promise<void>
+    catchUp = async (gen: number) => {
+      const page = await fetchWSMessages(id, followUpAfter(messagesRef.current))
+      if (!messageLoadCurrent(gen, loadGen.current, id, activeKeyRef.current)) return
+      const incoming = page.messages
+      if (!page.reset && hasGap(followUpAfter(messagesRef.current), incoming)) {
+        await refetchFull()
+        return
+      }
+      appendPage(incoming)
+    }
+    refetchFull = async () => {
+      const requestGen = messageLoadGeneration(loadGen.current, true)
+      loadGen.current = requestGen
+      const page = await fetchWSMessages(id)
+      if (!messageLoadCurrent(requestGen, loadGen.current, id, activeKeyRef.current)) return
+      replaceMessages(page.messages, page.reset)
+      await catchUp(requestGen)
+    }
     const load = (after?: number) => {
-      const my = messageLoadGeneration(loadGen.current, after == null)
+      const fullReload = after == null
+      const my = messageLoadGeneration(loadGen.current, fullReload)
       loadGen.current = my
       void (async () => {
         try {
-          let page = await fetchWSMessages(id, after)
+          const page = await fetchWSMessages(id, after)
           if (!messageLoadCurrent(my, loadGen.current, id, activeKeyRef.current)) return
           const incoming = page.messages
-          const gap = after != null && !page.reset && hasGap(maxSeq(messagesRef.current), incoming)
+          const gap = after != null && !page.reset && hasGap(followUpAfter(messagesRef.current), incoming)
           if (gap) {
-            const requestGen = messageLoadGeneration(loadGen.current, true)
-            loadGen.current = requestGen
-            page = await fetchWSMessages(id)
-            if (!messageLoadCurrent(requestGen, loadGen.current, id, activeKeyRef.current)) return
-          }
-          if (after == null || page.reset || gap) {
-            const next = bySeq(page.messages)
-            messagesRef.current = next
-            setMessages(next)
-            setPageReset(page.reset)
-            setSelectedSeq((cur) => (cur != null && next.some((message) => message.seq === cur) ? cur : null))
+            await refetchFull()
             return
           }
-          const seen = new Set(messagesRef.current.map((message) => message.seq))
-          const next = messagesRef.current.slice()
-          for (const message of incoming) {
-            if (!seen.has(message.seq)) next.push(message)
+          if (fullReload || page.reset) {
+            replaceMessages(page.messages, page.reset)
+            await catchUp(my)
+            return
           }
-          next.sort((a, b) => a.seq - b.seq)
-          messagesRef.current = next
-          setMessages(next)
-          setSelectedSeq((cur) => (cur != null && next.some((message) => message.seq === cur) ? cur : null))
+          appendPage(incoming)
         } catch {
           /* keep the messages already shown */
         }
@@ -243,7 +262,7 @@ export default function FlowDetail({ flow, loading, dock, onToggleDock }: Props)
         return
       }
       if (ev.type === 'ws.message') {
-        const max = maxSeq(messagesRef.current)
+        const max = followUpAfter(messagesRef.current)
         load(max > 0 ? max : undefined)
       }
     })

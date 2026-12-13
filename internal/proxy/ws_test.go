@@ -135,6 +135,55 @@ func TestWebSocketRecordsClientText(t *testing.T) {
 	}
 }
 
+func TestWebSocketFrameBufferedWithHandshake(t *testing.T) {
+	up := startUpgradeEcho(t)
+	st := store.New(10)
+	sink := &wsFlowSink{st: st}
+	p := startWSProxy(t, sink, 1024)
+	p.SetWSRecorder(st)
+
+	conn := dialProxy(t, p.Addr())
+	frame := maskedTextFrame("hi")
+	req := append([]byte(websocketUpgradeRequest(up.addr)), frame...)
+	if _, err := conn.Write(req); err != nil {
+		t.Fatal(err)
+	}
+	br := bufio.NewReader(conn)
+	status, err := readStatusLine(br)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status != 101 {
+		t.Fatalf("status = %d, want 101", status)
+	}
+	echo := make([]byte, len(frame))
+	if _, err := io.ReadFull(br, echo); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(echo, frame) {
+		t.Fatalf("echo = %x, want %x", echo, frame)
+	}
+	if got := up.received(); !bytes.Equal(got, frame) {
+		t.Fatalf("upstream received %x, want %x", got, frame)
+	}
+	_ = conn.Close()
+
+	finished := waitUpdate(t, sink, func(updates []flow.Flow) (flow.Flow, bool) {
+		if len(updates) == 0 || updates[len(updates)-1].FinishedAt.IsZero() {
+			return flow.Flow{}, false
+		}
+		return updates[len(updates)-1], true
+	})
+	msgs, _, found := st.WSMessages(finished.ID, 0, false)
+	if !found || len(msgs) != 1 {
+		t.Fatalf("messages found=%t len=%d", found, len(msgs))
+	}
+	msg := msgs[0]
+	if msg.Direction != flow.WSClient || msg.Opcode != flow.WSText || string(msg.Payload) != "hi" || msg.Seq != 1 {
+		t.Fatalf("message dir=%s opcode=%s payload=%q seq=%d", msg.Direction, msg.Opcode, msg.Payload, msg.Seq)
+	}
+}
+
 func TestWebSocketNotRecordedStillForwards(t *testing.T) {
 	up := startUpgradeEcho(t)
 	st := store.New(10)

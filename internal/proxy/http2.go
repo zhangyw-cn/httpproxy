@@ -192,8 +192,9 @@ func (p *Proxy) handleHTTP2WebSocket(w http.ResponseWriter, req *http.Request, c
 
 	// Browsers that see SETTINGS_ENABLE_CONNECT_PROTOCOL open websockets as
 	// HTTP/2 extended CONNECT. Dial once and read ALPN before any request
-	// bytes: h2 keeps extended CONNECT, and anything else becomes an
-	// HTTP/1.1 Upgrade on this same connection.
+	// bytes. h2 tries extended CONNECT; a peer that negotiated h2 but did
+	// not send SETTINGS_ENABLE_CONNECT_PROTOCOL is closed and redialed
+	// with HTTP/1.1 only. Any other ALPN uses HTTP/1.1 Upgrade here.
 	conn, err := p.dialUpstreamTLS(req.Context(), req.URL, upstreamSNI)
 	if err != nil {
 		if record {
@@ -203,13 +204,27 @@ func (p *Proxy) handleHTTP2WebSocket(w http.ResponseWriter, req *http.Request, c
 		return
 	}
 	if conn.ConnectionState().NegotiatedProtocol == "h2" {
-		p.websocketExtendedConnect(w, req, conn, rec, record)
+		if p.websocketExtendedConnect(w, req, conn, rec, record) {
+			return
+		}
+		h1, dialErr := p.dialUpstreamTLSProtos(req.Context(), req.URL, upstreamSNI, []string{"http/1.1"})
+		if dialErr != nil {
+			if record {
+				p.failUpstream(rec, dialErr)
+			}
+			http.Error(w, "Bad Gateway", http.StatusBadGateway)
+			return
+		}
+		p.websocketHTTP1Upgrade(w, req, h1, rec, record)
 		return
 	}
 	p.websocketHTTP1Upgrade(w, req, conn, rec, record)
 }
 
-func (p *Proxy) websocketExtendedConnect(w http.ResponseWriter, req *http.Request, conn *tls.Conn, rec *flowRecord, record bool) {
+// websocketExtendedConnect reports whether the client response was handled.
+// False means the peer negotiated h2 without extended CONNECT: the conn and
+// the CONNECT body are already closed, and the caller redials with HTTP/1.1.
+func (p *Proxy) websocketExtendedConnect(w http.ResponseWriter, req *http.Request, conn *tls.Conn, rec *flowRecord, record bool) bool {
 	upstreamURL := *req.URL
 	header := req.Header.Clone()
 	if header == nil {
@@ -235,12 +250,16 @@ func (p *Proxy) websocketExtendedConnect(w http.ResponseWriter, req *http.Reques
 
 	resp, err := p.roundTripTLSConn(upReq, conn)
 	if err != nil {
+		// Close the unbounded CONNECT body. roundTripTLSConn already closed conn.
 		_ = bodyWriter.CloseWithError(err)
+		if extendedConnectUnsupported(err) {
+			return false
+		}
 		if record {
 			p.failUpstream(rec, err)
 		}
 		http.Error(w, "Bad Gateway", http.StatusBadGateway)
-		return
+		return true
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -261,10 +280,15 @@ func (p *Proxy) websocketExtendedConnect(w http.ResponseWriter, req *http.Reques
 		if record {
 			p.finishRecord(rec, resp.Header, nil)
 		}
-		return
+		return true
 	}
 
 	p.relayWebSocket(w, req.Body, resp.Body, bodyWriter, resp.Header, resp.StatusCode, rec, record)
+	return true
+}
+
+func extendedConnectUnsupported(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "extended connect not supported by peer")
 }
 
 func (p *Proxy) websocketHTTP1Upgrade(w http.ResponseWriter, req *http.Request, conn net.Conn, rec *flowRecord, record bool) {
@@ -424,8 +448,13 @@ func (p *Proxy) relayWebSocket(w http.ResponseWriter, clientBody io.ReadCloser, 
 
 // dialUpstreamTLS dials with dialContext and the proxy's upstream TLS config.
 // ServerName follows roundTrip: UpstreamTLS, unless upstreamSNI names a
-// different host than the dial target.
+// different host than the dial target. ALPN offers h2 and HTTP/1.1.
 func (p *Proxy) dialUpstreamTLS(ctx context.Context, u *url.URL, upstreamSNI string) (*tls.Conn, error) {
+	return p.dialUpstreamTLSProtos(ctx, u, upstreamSNI, []string{"h2", "http/1.1"})
+}
+
+// dialUpstreamTLSProtos is dialUpstreamTLS with an explicit ALPN list.
+func (p *Proxy) dialUpstreamTLSProtos(ctx context.Context, u *url.URL, upstreamSNI string, nextProtos []string) (*tls.Conn, error) {
 	addr := upstreamDialAddr(u)
 	if addr == "" {
 		return nil, errors.New("missing upstream address")
@@ -438,7 +467,7 @@ func (p *Proxy) dialUpstreamTLS(ctx context.Context, u *url.URL, upstreamSNI str
 	if u != nil {
 		host = u.Host
 	}
-	tc := tls.Client(raw, p.upstreamClientTLS(host, upstreamSNI))
+	tc := tls.Client(raw, p.upstreamClientTLS(host, upstreamSNI, nextProtos))
 	hsCtx, cancel := context.WithTimeout(ctx, tlsHandshakeTimeout)
 	defer cancel()
 	if err := tc.HandshakeContext(hsCtx); err != nil {
@@ -448,7 +477,7 @@ func (p *Proxy) dialUpstreamTLS(ctx context.Context, u *url.URL, upstreamSNI str
 	return tc, nil
 }
 
-func (p *Proxy) upstreamClientTLS(dialHost, upstreamSNI string) *tls.Config {
+func (p *Proxy) upstreamClientTLS(dialHost, upstreamSNI string, nextProtos []string) *tls.Config {
 	cfg := p.baseTLS()
 	sniHost := hostWithoutPort(upstreamSNI)
 	name := hostWithoutPort(dialHost)
@@ -457,7 +486,7 @@ func (p *Proxy) upstreamClientTLS(dialHost, upstreamSNI string) *tls.Config {
 	} else if cfg.ServerName == "" {
 		cfg.ServerName = name
 	}
-	cfg.NextProtos = []string{"h2", "http/1.1"}
+	cfg.NextProtos = nextProtos
 	cfg.ClientSessionCache = p.sessionCache()
 	return cfg
 }

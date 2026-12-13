@@ -69,6 +69,17 @@ type Parser struct {
 	stopped    bool
 
 	buf []byte
+	off int
+
+	// A data frame whose header is already consumed. Payload bytes are taken
+	// from buf as they arrive so a declared length above maxPayload is not
+	// allocated up front.
+	frameOn     bool
+	frameFIN    bool
+	frameMasked bool
+	frameKey    [4]byte
+	frameOff    int
+	frameRemain uint64
 
 	msgOpen       bool
 	msgOpcode     Opcode
@@ -108,6 +119,8 @@ func (p *Parser) Finish() {
 		return
 	}
 	p.buf = nil
+	p.off = 0
+	p.frameOn = false
 	p.resetMessage()
 }
 
@@ -126,11 +139,14 @@ func (p *Parser) Feed(in []byte) []Event {
 		if err != nil {
 			p.stopped = true
 			p.buf = nil
+			p.off = 0
+			p.frameOn = false
 			p.resetMessage()
 			out = append(out, Event{Kind: KindProtocol, Err: err})
 			return out
 		}
 		if needMore {
+			p.compact()
 			return out
 		}
 		if ev != nil {
@@ -140,10 +156,14 @@ func (p *Parser) Feed(in []byte) []Event {
 }
 
 func (p *Parser) next() (ev *Event, err error, needMore bool) {
-	if len(p.buf) < 2 {
+	if p.frameOn {
+		return p.pullData()
+	}
+	buf := p.pending()
+	if len(buf) < 2 {
 		return nil, nil, true
 	}
-	b0, b1 := p.buf[0], p.buf[1]
+	b0, b1 := buf[0], buf[1]
 	fin := b0&0x80 != 0
 	rsv := b0 & 0x70
 	opcode := b0 & 0x0f
@@ -178,16 +198,16 @@ func (p *Parser) next() (ev *Event, err error, needMore bool) {
 	var plen uint64
 	switch len7 {
 	case 126:
-		if len(p.buf) < 4 {
+		if len(buf) < 4 {
 			return nil, nil, true
 		}
-		plen = uint64(binary.BigEndian.Uint16(p.buf[2:4]))
+		plen = uint64(binary.BigEndian.Uint16(buf[2:4]))
 		header = 4
 	case 127:
-		if len(p.buf) < 10 {
+		if len(buf) < 10 {
 			return nil, nil, true
 		}
-		plen = binary.BigEndian.Uint64(p.buf[2:10])
+		plen = binary.BigEndian.Uint64(buf[2:10])
 		if plen&(1<<63) != 0 {
 			return nil, ErrBadControl, false
 		}
@@ -198,23 +218,104 @@ func (p *Parser) next() (ev *Event, err error, needMore bool) {
 	if masked {
 		header += 4
 	}
-	if uint64(len(p.buf)) < uint64(header)+plen {
+	if len(buf) < header {
 		return nil, nil, true
 	}
 
-	payload := make([]byte, plen)
-	copy(payload, p.buf[header:header+int(plen)])
-	if masked {
-		key := p.buf[header-4 : header]
-		for i := range payload {
-			payload[i] ^= key[i%4]
+	// Control payloads are at most 125 bytes. Data frames are read as the
+	// bytes arrive and keep at most maxPayload of them.
+	if isControl(opcode) {
+		if uint64(len(buf)) < uint64(header)+plen {
+			return nil, nil, true
 		}
+		payload := make([]byte, plen)
+		copy(payload, buf[header:header+int(plen)])
+		if masked {
+			key := buf[header-4 : header]
+			for i := range payload {
+				payload[i] ^= key[i%4]
+			}
+		}
+		p.consume(header + int(plen))
+		return p.acceptControl(opcode, payload), nil, false
 	}
-	p.consume(header + int(plen))
-	return p.accept(opcode, rsv, fin, payload), nil, false
+
+	var key [4]byte
+	if masked {
+		copy(key[:], buf[header-4:header])
+	}
+	p.consume(header)
+	p.frameOn = true
+	p.frameFIN = fin
+	p.frameMasked = masked
+	p.frameKey = key
+	p.frameOff = 0
+	p.frameRemain = plen
+	p.startDataMessage(opcode, rsv)
+	return p.pullData()
 }
 
-func (p *Parser) accept(opcode, rsv byte, fin bool, payload []byte) *Event {
+func (p *Parser) pullData() (*Event, error, bool) {
+	if p.frameRemain == 0 {
+		p.noteUTF8(nil, p.frameFIN)
+		return p.endData()
+	}
+	buf := p.pending()
+	if len(buf) == 0 {
+		return nil, nil, true
+	}
+	n := len(buf)
+	if uint64(n) > p.frameRemain {
+		n = int(p.frameRemain)
+	}
+	chunk := buf[:n]
+	if p.frameMasked {
+		off := p.frameOff
+		for i := 0; i < n; i++ {
+			chunk[i] ^= p.frameKey[off]
+			off++
+			if off == 4 {
+				off = 0
+			}
+		}
+		p.frameOff = off
+	}
+	p.frameRemain -= uint64(n)
+	p.noteUTF8(chunk, p.frameRemain == 0 && p.frameFIN)
+	p.appendPayload(chunk)
+	p.consume(n)
+	if p.frameRemain > 0 {
+		return nil, nil, true
+	}
+	return p.endData()
+}
+
+func (p *Parser) endData() (*Event, error, bool) {
+	p.frameOn = false
+	if !p.frameFIN {
+		return nil, nil, false
+	}
+	ev := p.emitMessage()
+	return &ev, nil, false
+}
+
+func (p *Parser) startDataMessage(opcode, rsv byte) {
+	if opcode != 0x1 && opcode != 0x2 {
+		return
+	}
+	p.msgOpen = true
+	p.msgOpcode = OpBinary
+	if opcode == 0x1 {
+		p.msgOpcode = OpText
+	}
+	p.msgCompressed = rsv&0x40 != 0
+	p.msgPayload = nil
+	p.msgSize = 0
+	p.msgInvalid = false
+	p.utf8Tail = nil
+}
+
+func (p *Parser) acceptControl(opcode byte, payload []byte) *Event {
 	switch opcode {
 	case 0x8:
 		ev := p.single(KindClose, "", payload)
@@ -231,27 +332,9 @@ func (p *Parser) accept(opcode, rsv byte, fin bool, payload []byte) *Event {
 		}
 		ev := p.single(KindMessage, OpPong, payload)
 		return &ev
-	}
-
-	if opcode == 0x1 || opcode == 0x2 {
-		p.msgOpen = true
-		p.msgOpcode = OpBinary
-		if opcode == 0x1 {
-			p.msgOpcode = OpText
-		}
-		p.msgCompressed = rsv&0x40 != 0
-		p.msgPayload = nil
-		p.msgSize = 0
-		p.msgInvalid = false
-		p.utf8Tail = nil
-	}
-	p.noteUTF8(payload, fin)
-	p.appendPayload(payload)
-	if !fin {
+	default:
 		return nil
 	}
-	ev := p.emitMessage()
-	return &ev
 }
 
 func (p *Parser) checkReserved(rsv, opcode byte) error {
@@ -386,12 +469,33 @@ func (p *Parser) resetMessage() {
 	p.utf8Tail = nil
 }
 
+func (p *Parser) pending() []byte {
+	if p.off >= len(p.buf) {
+		return nil
+	}
+	return p.buf[p.off:]
+}
+
 func (p *Parser) consume(n int) {
-	if n >= len(p.buf) {
+	p.off += n
+	if p.off >= len(p.buf) {
 		p.buf = nil
+		p.off = 0
+	}
+}
+
+// compact drops bytes already consumed so a short tail cannot retain a large frame.
+func (p *Parser) compact() {
+	if p.off <= 0 {
 		return
 	}
-	p.buf = append([]byte(nil), p.buf[n:]...)
+	if p.off >= len(p.buf) {
+		p.buf = nil
+		p.off = 0
+		return
+	}
+	p.buf = append([]byte(nil), p.buf[p.off:]...)
+	p.off = 0
 }
 
 func knownOpcode(opcode byte) bool {

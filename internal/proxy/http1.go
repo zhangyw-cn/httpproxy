@@ -65,7 +65,7 @@ func (p *Proxy) handleHTTP1(conn net.Conn) {
 			return
 		}
 		record := p.currentPolicy().Decide(false, req.Host) == capture.Record
-		if !p.handleRequest(conn, req, "http", "", "", record) {
+		if !p.handleRequest(conn, reader, req, "http", "", "", record) {
 			return
 		}
 	}
@@ -138,7 +138,7 @@ func (p *Proxy) handleConnect(conn net.Conn, connectReq *http.Request) {
 		}
 		_ = tlsConn.SetReadDeadline(time.Time{})
 		record := p.currentPolicy().Decide(true, connectAuthority) == capture.Record
-		if !p.handleRequest(tlsConn, req, "https", connectAuthority, clientSNI, record) {
+		if !p.handleRequest(tlsConn, reader, req, "https", connectAuthority, clientSNI, record) {
 			return
 		}
 	}
@@ -199,7 +199,7 @@ func (p *Proxy) recordTLSFailure(conn net.Conn, authority string, started time.T
 	p.finishRecord(rec, nil, nil)
 }
 
-func (p *Proxy) handleRequest(conn net.Conn, req *http.Request, scheme, defaultHost, upstreamSNI string, record bool) bool {
+func (p *Proxy) handleRequest(conn net.Conn, client *bufio.Reader, req *http.Request, scheme, defaultHost, upstreamSNI string, record bool) bool {
 	clientBody := req.Body
 	defer clientBody.Close()
 	clientClose := req.Close
@@ -265,7 +265,7 @@ func (p *Proxy) handleRequest(conn net.Conn, req *http.Request, scheme, defaultH
 		f.RespHeaders = copyHeaders(resp.Header)
 	}
 	if websocket && resp.StatusCode == http.StatusSwitchingProtocols {
-		return p.tunnelWebSocket(conn, req, resp, rec)
+		return p.tunnelWebSocket(conn, client, req, resp, rec)
 	}
 	var respCapture *bodyCapture
 	if record {
@@ -291,7 +291,7 @@ func (p *Proxy) handleRequest(conn net.Conn, req *http.Request, scheme, defaultH
 	return writeErr == nil && !closeAfter
 }
 
-func (p *Proxy) tunnelWebSocket(conn net.Conn, req *http.Request, resp *http.Response, rec *flowRecord) bool {
+func (p *Proxy) tunnelWebSocket(conn net.Conn, client *bufio.Reader, req *http.Request, resp *http.Response, rec *flowRecord) bool {
 	removeHopHeadersPreserveUpgrade(resp.Header)
 	resp.Proto = "HTTP/1.1"
 	resp.ProtoMajor = 1
@@ -327,10 +327,15 @@ func (p *Proxy) tunnelWebSocket(conn net.Conn, req *http.Request, resp *http.Res
 	deflate := allowDeflate(resp.Header)
 	clientParser := wsframe.New(wsframe.SideClient, deflate)
 	serverParser := wsframe.New(wsframe.SideServer, deflate)
+	// Frames that arrived in the same read as the Upgrade stay in client.
+	clientRead := net.Conn(conn)
+	if client != nil {
+		clientRead = &bufferedConn{Conn: conn, r: client}
+	}
 	var quiet atomic.Bool
 	errCh := make(chan struct{}, 2)
 	go func() {
-		p.copyWS(upstreamConn, conn, clientParser, rec, flow.WSClient, &quiet)
+		p.copyWS(upstreamConn, clientRead, clientParser, rec, flow.WSClient, &quiet)
 		errCh <- struct{}{}
 	}()
 	go func() {

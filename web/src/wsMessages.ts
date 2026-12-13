@@ -3,6 +3,28 @@ export function messageLoadGeneration(current: number, fullReload: boolean): num
   return fullReload ? current + 1 : current
 }
 
+/** Seq to pass as `after` once a full snapshot is applied. Empty lists use 0, and that fetch stays incremental. */
+export function followUpAfter(messages: { seq: number }[]): number {
+  let max = 0
+  for (const message of messages) {
+    if (message.seq > max) max = message.seq
+  }
+  return max
+}
+
+/** Append messages the current list does not already have, ordered by seq. */
+export function appendMessages<T extends { seq: number }>(current: readonly T[], incoming: readonly T[]): T[] {
+  const seen = new Set(current.map((message) => message.seq))
+  const next = current.slice()
+  for (const message of incoming) {
+    if (seen.has(message.seq)) continue
+    seen.add(message.seq)
+    next.push(message)
+  }
+  next.sort((a, b) => a.seq - b.seq)
+  return next
+}
+
 /** Keep a response only when the flow is unchanged and no newer full reload has started. */
 export function messageLoadCurrent(
   requestGeneration: number,

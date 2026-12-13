@@ -387,6 +387,136 @@ func TestHTTP2WebSocketUpstreamReject(t *testing.T) {
 	}
 }
 
+func alpnProto(t *testing.T, addr string, protos []string) string {
+	t.Helper()
+	conn, err := tls.Dial("tcp", addr, &tls.Config{
+		InsecureSkipVerify: true,
+		NextProtos:         protos,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	return conn.ConnectionState().NegotiatedProtocol
+}
+
+func TestHTTP2WebSocketWithoutExtendedConnect(t *testing.T) {
+	var upstreamBytes byteLog
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor != 1 || r.Method != http.MethodGet || !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			t.Errorf("upstream got %s %s proto %s upgrade %q", r.Method, r.URL.RequestURI(), r.Proto, r.Header.Get("Upgrade"))
+			http.Error(w, "bad", http.StatusBadRequest)
+			return
+		}
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			t.Errorf("response writer cannot hijack")
+			http.Error(w, "no hijack", http.StatusInternalServerError)
+			return
+		}
+		conn, bufrw, err := hj.Hijack()
+		if err != nil {
+			t.Errorf("Hijack: %v", err)
+			return
+		}
+		defer conn.Close()
+		if _, err := bufrw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"); err != nil {
+			return
+		}
+		if err := bufrw.Flush(); err != nil {
+			return
+		}
+		buf := make([]byte, 32<<10)
+		for {
+			n, err := bufrw.Read(buf)
+			if n > 0 {
+				_, _ = upstreamBytes.Write(buf[:n])
+				if _, werr := bufrw.Write(buf[:n]); werr != nil {
+					return
+				}
+				if ferr := bufrw.Flush(); ferr != nil {
+					return
+				}
+			}
+			if err != nil {
+				return
+			}
+		}
+	}))
+	upstream.EnableHTTP2 = true
+	upstream.TLS = &tls.Config{NextProtos: []string{"h2", "http/1.1"}}
+	upstream.StartTLS()
+	defer upstream.Close()
+
+	target := upstream.Listener.Addr().String()
+	if got := alpnProto(t, target, []string{"h2", "http/1.1"}); got != "h2" {
+		t.Fatalf("ALPN with h2 offered = %q, want h2", got)
+	}
+	if got := alpnProto(t, target, []string{"http/1.1"}); got != "http/1.1" {
+		t.Fatalf("ALPN with only http/1.1 = %q, want http/1.1", got)
+	}
+
+	manager, roots := newCA(t)
+	st := store.New(10)
+	sink := &h2StoreSink{st: st}
+	p := startH2Proxy(t, sink, manager)
+	p.SetWSRecorder(st)
+	setDecryptAll(t, p)
+
+	cc := dialH2(t, p, &tls.Config{RootCAs: roots}, target)
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	req, err := http.NewRequest(http.MethodConnect, "https://"+target+"/", pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set(":protocol", "websocket")
+	req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+
+	resp, err := cc.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+
+	frame := maskedTextFrame("yo")
+	if _, err := pw.Write(frame); err != nil {
+		t.Fatal(err)
+	}
+	echo := make([]byte, len(frame))
+	if _, err := io.ReadFull(resp.Body, echo); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(echo, frame) {
+		t.Fatalf("echo = %x, want %x", echo, frame)
+	}
+	if got := upstreamBytes.Bytes(); !bytes.Equal(got, frame) {
+		t.Fatalf("upstream received %x, want %x", got, frame)
+	}
+
+	if err := pw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := resp.Body.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	finished := waitH2Flow(t, sink, func(f flow.Flow) bool {
+		return f.WebSocket && f.StatusCode == http.StatusOK && !f.FinishedAt.IsZero()
+	})
+	msgs, _, found := st.WSMessages(finished.ID, 0, false)
+	if !found || len(msgs) != 1 {
+		t.Fatalf("messages found=%t len=%d", found, len(msgs))
+	}
+	msg := msgs[0]
+	if msg.Direction != flow.WSClient || msg.Opcode != flow.WSText || string(msg.Payload) != "yo" {
+		t.Fatalf("message dir=%s opcode=%s payload=%q", msg.Direction, msg.Opcode, msg.Payload)
+	}
+}
+
 func TestHTTP2WebSocketFallsBackToUpgrade(t *testing.T) {
 	var method atomic.Value
 	var upstreamKey atomic.Value
