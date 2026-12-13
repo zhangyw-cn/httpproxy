@@ -95,6 +95,8 @@ capture_empty: all
 capture_https: decrypt
 capture_hosts: []
 hosts_profile: ""
+capture_ws_ping: false
+max_ws_messages: 1000
 ```
 
 A new installation therefore starts as a plain proxy: no CA has to be trusted
@@ -321,6 +323,6 @@ Additional v1 notes:
   charting.
 - **Memory:** each retained flow may keep up to three `max-body`-sized buffers
   (request, raw response, decoded response). Worst case ≈ `max-flows × 3 × max-body`.
-- **WebSocket:** cleartext/HTTPS Upgrade is tunneled when the upstream returns
-  `101 Switching Protocols`; frame-level capture is not implemented.
+  WebSocket payloads add at most `max_flows × max_ws_messages × max_body` more bytes.
+- **WebSocket:** HTTP/1.1 upgrade and HTTP/2 extended CONNECT are frame-captured when that flow is recorded. Messages are reassembled text and binary. Ping and Pong are stored only while `capture_ws_ping` is true. Each connection keeps at most `max_ws_messages` messages, dropping the oldest. Close frames are not stored. `permessage-deflate` payloads are stored compressed and shown as hex.
 - **Self-proxy:** requests whose target is the proxy's own listen address are refused.
