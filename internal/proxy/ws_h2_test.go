@@ -253,6 +253,9 @@ func TestHTTP2WebSocketEcho(t *testing.T) {
 	if !finished.WebSocket || finished.StatusCode != http.StatusOK || finished.HTTPVersion != "2" || finished.Method != http.MethodConnect {
 		t.Fatalf("finished flow websocket=%t status=%d version=%s method=%s", finished.WebSocket, finished.StatusCode, finished.HTTPVersion, finished.Method)
 	}
+	if len(finished.ReqBody) != 0 || finished.ReqSize != 0 || finished.ReqTruncated {
+		t.Fatalf("request capture len=%d size=%d truncated=%t", len(finished.ReqBody), finished.ReqSize, finished.ReqTruncated)
+	}
 
 	msgs, _, found := st.WSMessages(open.ID, 0, false)
 	if !found || len(msgs) != 1 {

@@ -168,7 +168,11 @@ func (p *Proxy) handleHTTP2WebSocket(w http.ResponseWriter, req *http.Request, c
 			f.UpstreamAddr = addr
 			f.HostsProfile = profile
 		}
-		rec, _ = p.startFlow(req, &f)
+		// Frames belong in the message ring. A live body would be teed into ReqBody.
+		meta := req.Clone(req.Context())
+		meta.Body = http.NoBody
+		meta.ContentLength = 0
+		rec, _ = p.startFlow(meta, &f)
 	}
 	if p.isLoopbackTarget(req.URL) {
 		http.Error(w, "Bad Gateway", http.StatusBadGateway)
