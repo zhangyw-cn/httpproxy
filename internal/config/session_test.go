@@ -364,6 +364,35 @@ func TestSetCaptureWaitsForABlockingSave(t *testing.T) {
 	}
 }
 
+func TestSetMockProfile(t *testing.T) {
+	d, file, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	file.HostsProfile = "测试"
+	s := NewSession(d, file, Overrides{}, file.Proxy, file.UI, file.MaxFlows, file.MaxBody)
+	applied, err := s.SetMockProfile("本地", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applied.File.MockProfile != "本地" || applied.Runtime.MockProfile != "本地" {
+		t.Fatalf("%+v", applied)
+	}
+	if applied.File.HostsProfile != "测试" || applied.Runtime.HostsProfile != "测试" {
+		t.Fatalf("hosts_profile changed: %+v", applied)
+	}
+	if applied.File.Proxy != file.Proxy || applied.File.MaxFlows != file.MaxFlows {
+		t.Fatalf("other fields changed: %+v", applied.File)
+	}
+	data, err := os.ReadFile(filepath.Join(d.Path(), "config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(data, []byte("hosts_profile: \"测试\"\n")) || !bytes.Contains(data, []byte("mock_profile: \"本地\"\n")) {
+		t.Fatalf("%s", data)
+	}
+}
+
 func TestSetHostsProfile(t *testing.T) {
 	d, file, err := Open(t.TempDir())
 	if err != nil {

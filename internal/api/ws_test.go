@@ -150,7 +150,7 @@ func TestWSResetOnSmallerCap(t *testing.T) {
 		}
 	}
 
-	res := putBody(t, ts.URL+"/api/config", `{"proxy":"127.0.0.1:9090","ui":"127.0.0.1:9091","max_flows":1000,"max_body":8,"theme":"light","capture":true,"capture_empty":"all","capture_https":"decrypt","capture_hosts":[],"hosts_profile":"","capture_ws_ping":false,"max_ws_messages":1}`)
+	res := putBody(t, ts.URL+"/api/config", `{"proxy":"127.0.0.1:9090","ui":"127.0.0.1:9091","max_flows":1000,"max_body":8,"theme":"light","capture":true,"capture_empty":"all","capture_https":"decrypt","capture_hosts":[],"hosts_profile":"","mock_profile":"","capture_ws_ping":false,"max_ws_messages":1}`)
 	var snap struct {
 		File    config.Values `json:"file"`
 		Runtime config.Values `json:"runtime"`

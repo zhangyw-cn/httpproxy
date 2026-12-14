@@ -101,6 +101,19 @@ func (s *Session) SetHostsProfile(name string, apply func(Applied)) (Applied, er
 	return s.saveLocked(next, apply)
 }
 
+// SetMockProfile changes only MockProfile. It copies the current file while
+// holding the session lock, then writes that copy, so a settings save cannot
+// land between the read and the write.
+func (s *Session) SetMockProfile(name string, apply func(Applied)) (Applied, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	next := s.file
+	next.MockProfile = name
+	next.CaptureHosts = cloneHosts(s.file.CaptureHosts)
+	return s.saveLocked(next, apply)
+}
+
 // SetCaptureRules changes only the three capture rule fields, keeping Capture
 // and HostsProfile. The validation happens on the same critical section as the
 // read-modify-write, so a concurrent capture or settings save cannot be
@@ -143,6 +156,7 @@ func (s *Session) saveLocked(next Values, apply func(Applied)) (Applied, error) 
 	s.runtime.CaptureHTTPS = next.CaptureHTTPS
 	s.runtime.CaptureHosts = cloneHosts(next.CaptureHosts)
 	s.runtime.HostsProfile = next.HostsProfile
+	s.runtime.MockProfile = next.MockProfile
 	s.runtime.CaptureWSPing = next.CaptureWSPing
 	s.runtime.MaxWSMessages = next.MaxWSMessages
 	applied.Runtime = s.runtime

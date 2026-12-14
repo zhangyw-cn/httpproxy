@@ -292,7 +292,7 @@ func TestPutConfigRejectsBadHostsProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res := putBody(t, ts.URL+"/api/config", `{"proxy":"127.0.0.1:8080","ui":"127.0.0.1:8081","max_flows":1000,"max_body":1048576,"theme":"dark","capture":false,"capture_empty":"none","capture_https":"tunnel","capture_hosts":[],"hosts_profile":"missing","capture_ws_ping":false,"max_ws_messages":1000}`)
+	res := putBody(t, ts.URL+"/api/config", `{"proxy":"127.0.0.1:8080","ui":"127.0.0.1:8081","max_flows":1000,"max_body":1048576,"theme":"dark","capture":false,"capture_empty":"none","capture_https":"tunnel","capture_hosts":[],"hosts_profile":"missing","mock_profile":"","capture_ws_ping":false,"max_ws_messages":1000}`)
 	assertConfigError(t, res, http.StatusBadRequest, "配置不存在")
 
 	after, err := os.ReadFile(cfgPath)
@@ -311,7 +311,7 @@ func TestPutConfigRejectsBadHostsProfile(t *testing.T) {
 	res = putBody(t, hostURL(ts, "测试"), `{"content":"10.0.0.5 api.test\n"}`)
 	res.Body.Close()
 
-	res = putBody(t, ts.URL+"/api/config", `{"proxy":"127.0.0.1:8080","ui":"127.0.0.1:8081","max_flows":1000,"max_body":1048576,"theme":"dark","capture":false,"capture_empty":"none","capture_https":"tunnel","capture_hosts":[],"hosts_profile":"测试","capture_ws_ping":false,"max_ws_messages":1000}`)
+	res = putBody(t, ts.URL+"/api/config", `{"proxy":"127.0.0.1:8080","ui":"127.0.0.1:8081","max_flows":1000,"max_body":1048576,"theme":"dark","capture":false,"capture_empty":"none","capture_https":"tunnel","capture_hosts":[],"hosts_profile":"测试","mock_profile":"","capture_ws_ping":false,"max_ws_messages":1000}`)
 	var snap struct {
 		File config.Values `json:"file"`
 	}
@@ -344,7 +344,7 @@ func TestPutConfigRejectsBadHostsProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res = putBody(t, ts.URL+"/api/config", `{"proxy":"127.0.0.1:8080","ui":"127.0.0.1:8081","max_flows":1000,"max_body":1048576,"theme":"dark","capture":false,"capture_empty":"none","capture_https":"tunnel","capture_hosts":[],"hosts_profile":"坏","capture_ws_ping":false,"max_ws_messages":1000}`)
+	res = putBody(t, ts.URL+"/api/config", `{"proxy":"127.0.0.1:8080","ui":"127.0.0.1:8081","max_flows":1000,"max_body":1048576,"theme":"dark","capture":false,"capture_empty":"none","capture_https":"tunnel","capture_hosts":[],"hosts_profile":"坏","mock_profile":"","capture_ws_ping":false,"max_ws_messages":1000}`)
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusBadRequest {
 		t.Fatalf("invalid profile status = %d, want 400", res.StatusCode)
@@ -391,7 +391,7 @@ func TestPutConfigKeepsHostsWhenUnchanged(t *testing.T) {
 		t.Fatal("active_error should report the broken active file")
 	}
 
-	res = putBody(t, ts.URL+"/api/config", `{"proxy":"127.0.0.1:8080","ui":"127.0.0.1:8081","max_flows":1000,"max_body":1048576,"theme":"light","capture":false,"capture_empty":"none","capture_https":"tunnel","capture_hosts":[],"hosts_profile":"测试","capture_ws_ping":false,"max_ws_messages":1000}`)
+	res = putBody(t, ts.URL+"/api/config", `{"proxy":"127.0.0.1:8080","ui":"127.0.0.1:8081","max_flows":1000,"max_body":1048576,"theme":"light","capture":false,"capture_empty":"none","capture_https":"tunnel","capture_hosts":[],"hosts_profile":"测试","mock_profile":"","capture_ws_ping":false,"max_ws_messages":1000}`)
 	var snap struct {
 		File config.Values `json:"file"`
 	}

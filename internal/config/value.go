@@ -25,6 +25,7 @@ type Values struct {
 	CaptureHTTPS  string   `json:"capture_https" yaml:"capture_https"`
 	CaptureHosts  []string `json:"capture_hosts" yaml:"capture_hosts"`
 	HostsProfile  string   `json:"hosts_profile" yaml:"hosts_profile"`
+	MockProfile   string   `json:"mock_profile" yaml:"mock_profile"`
 	CaptureWSPing bool     `json:"capture_ws_ping" yaml:"capture_ws_ping"`
 	MaxWSMessages int      `json:"max_ws_messages" yaml:"max_ws_messages"`
 }
@@ -47,6 +48,7 @@ var (
 	ErrCaptureHost       = capture.ErrCaptureHost
 	ErrCaptureHostDup    = capture.ErrCaptureHostDup
 	ErrHostsProfile      = errors.New("hosts_profile must be a string")
+	ErrMockProfile       = errors.New("mock_profile must be a string")
 	ErrCaptureWSPing     = errors.New("capture_ws_ping must be a boolean")
 	ErrMaxWSMessages     = errors.New("max_ws_messages must be an integer >= 1")
 )
@@ -62,6 +64,7 @@ var knownFields = map[string]struct{}{
 	"capture_https":   {},
 	"capture_hosts":   {},
 	"hosts_profile":   {},
+	"mock_profile":   {},
 	"capture_ws_ping": {},
 	"max_ws_messages": {},
 }
@@ -78,6 +81,7 @@ func Defaults() Values {
 		CaptureHTTPS:  "decrypt",
 		CaptureHosts:  []string{},
 		HostsProfile:  "",
+		MockProfile:   "",
 		CaptureWSPing: false,
 		MaxWSMessages: 1000,
 	}
@@ -194,6 +198,13 @@ func ParseYAML(data []byte) (Values, error) {
 			return Values{}, ErrHostsProfile
 		}
 		out.HostsProfile = s
+	}
+	if n, ok := fields["mock_profile"]; ok && !isYAMLNull(n) {
+		s, err := yamlString(n)
+		if err != nil {
+			return Values{}, ErrMockProfile
+		}
+		out.MockProfile = s
 	}
 	if n, ok := fields["capture_ws_ping"]; ok && !isYAMLNull(n) {
 		b, err := yamlBool(n)
@@ -324,6 +335,13 @@ func ParseJSON(data []byte) (Values, error) {
 		}
 		out.HostsProfile = s
 	}
+	if msg, ok := raw["mock_profile"]; ok && !jsonNull(msg) {
+		s, err := jsonString(msg)
+		if err != nil {
+			return Values{}, ErrMockProfile
+		}
+		out.MockProfile = s
+	}
 	if msg, ok := raw["capture_ws_ping"]; ok && !jsonNull(msg) {
 		var b bool
 		if err := json.Unmarshal(msg, &b); err != nil {
@@ -342,7 +360,7 @@ func ParseJSON(data []byte) (Values, error) {
 		return Values{}, err
 	}
 
-	for _, key := range []string{"proxy", "ui", "max_flows", "max_body", "theme", "capture", "capture_empty", "capture_https", "capture_hosts", "hosts_profile", "capture_ws_ping", "max_ws_messages"} {
+	for _, key := range []string{"proxy", "ui", "max_flows", "max_body", "theme", "capture", "capture_empty", "capture_https", "capture_hosts", "hosts_profile", "mock_profile", "capture_ws_ping", "max_ws_messages"} {
 		msg, ok := raw[key]
 		if !ok || jsonNull(msg) {
 			return Values{}, ErrMissingField
@@ -399,6 +417,9 @@ func MarshalYAML(v Values) []byte {
 	}
 	b.WriteString("hosts_profile: ")
 	b.WriteString(strconv.Quote(v.HostsProfile))
+	b.WriteByte('\n')
+	b.WriteString("mock_profile: ")
+	b.WriteString(strconv.Quote(v.MockProfile))
 	b.WriteByte('\n')
 	b.WriteString("capture_ws_ping: ")
 	if v.CaptureWSPing {

@@ -54,8 +54,43 @@ func TestParseYAMLDefaultsHostsProfile(t *testing.T) {
 	}
 }
 
+func TestMockProfile(t *testing.T) {
+	omitted := []byte("proxy: \"127.0.0.1:8080\"\nui: \"127.0.0.1:8081\"\nmax_flows: 1\nmax_body: 1\ntheme: dark\n")
+	got, err := ParseYAML(omitted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.MockProfile != "" {
+		t.Fatalf("omitted mock_profile = %q", got.MockProfile)
+	}
+	nullDoc := []byte("proxy: \"127.0.0.1:8080\"\nui: \"127.0.0.1:8081\"\nmax_flows: 1\nmax_body: 1\ntheme: dark\nmock_profile: null\n")
+	got, err = ParseYAML(nullDoc)
+	if err != nil || got.MockProfile != "" {
+		t.Fatalf("null %+v %v", got, err)
+	}
+
+	text := string(MarshalYAML(Defaults()))
+	if !strings.Contains(text, "hosts_profile: \"\"\nmock_profile: \"\"\n") {
+		t.Fatalf("%s", text)
+	}
+
+	full := `{"proxy":"127.0.0.1:8080","ui":"127.0.0.1:8081","max_flows":1,"max_body":1,"theme":"dark","capture":false,"capture_empty":"all","capture_https":"decrypt","capture_hosts":[],"hosts_profile":"","mock_profile":"本地","capture_ws_ping":false,"max_ws_messages":1000}`
+	got, err = ParseJSON([]byte(full))
+	if err != nil || got.MockProfile != "本地" {
+		t.Fatalf("%+v %v", got, err)
+	}
+	missing := strings.Replace(full, `,"mock_profile":"本地"`, "", 1)
+	if _, err = ParseJSON([]byte(missing)); !errors.Is(err, ErrMissingField) {
+		t.Fatalf("omit %v", err)
+	}
+	bad := strings.Replace(full, `"mock_profile":"本地"`, `"mock_profile":1`, 1)
+	if _, err = ParseJSON([]byte(bad)); !errors.Is(err, ErrMockProfile) {
+		t.Fatalf("number %v", err)
+	}
+}
+
 func TestParseJSONRequiresAndReadsHostsProfile(t *testing.T) {
-	base := `{"proxy":"127.0.0.1:8080","ui":"127.0.0.1:8081","max_flows":1,"max_body":1,"theme":"dark","capture":false,"capture_empty":"all","capture_https":"decrypt","capture_hosts":[],"hosts_profile":"测试","capture_ws_ping":false,"max_ws_messages":1000}`
+	base := `{"proxy":"127.0.0.1:8080","ui":"127.0.0.1:8081","max_flows":1,"max_body":1,"theme":"dark","capture":false,"capture_empty":"all","capture_https":"decrypt","capture_hosts":[],"hosts_profile":"测试","mock_profile":"","capture_ws_ping":false,"max_ws_messages":1000}`
 	got, err := ParseJSON([]byte(base))
 	if err != nil || got.HostsProfile != "测试" {
 		t.Fatalf("%+v %v", got, err)
@@ -104,16 +139,16 @@ func TestParseYAMLRejectsShape(t *testing.T) {
 }
 
 func TestParseJSON(t *testing.T) {
-	raw := []byte(`{"proxy":"127.0.0.1:8080","ui":"127.0.0.1:8081","max_flows":2,"max_body":3,"theme":"dark","capture":true,"capture_empty":"all","capture_https":"decrypt","capture_hosts":[],"hosts_profile":"","capture_ws_ping":false,"max_ws_messages":1000}`)
+	raw := []byte(`{"proxy":"127.0.0.1:8080","ui":"127.0.0.1:8081","max_flows":2,"max_body":3,"theme":"dark","capture":true,"capture_empty":"all","capture_https":"decrypt","capture_hosts":[],"hosts_profile":"","mock_profile":"","capture_ws_ping":false,"max_ws_messages":1000}`)
 	got, err := ParseJSON(raw)
 	if err != nil || got.MaxFlows != 2 || got.MaxBody != 3 {
 		t.Fatalf("%+v %v", got, err)
 	}
 	for _, body := range [][]byte{
-		[]byte(`{"proxy":"127.0.0.1:8080","ui":"127.0.0.1:8081","max_flows":1.5,"max_body":1,"theme":"dark","capture":true,"capture_empty":"all","capture_https":"decrypt","capture_hosts":[],"hosts_profile":"","capture_ws_ping":false,"max_ws_messages":1000}`),
+		[]byte(`{"proxy":"127.0.0.1:8080","ui":"127.0.0.1:8081","max_flows":1.5,"max_body":1,"theme":"dark","capture":true,"capture_empty":"all","capture_https":"decrypt","capture_hosts":[],"hosts_profile":"","mock_profile":"","capture_ws_ping":false,"max_ws_messages":1000}`),
 		[]byte(`not json`),
-		[]byte(`{"proxy":null,"ui":"127.0.0.1:8081","max_flows":1,"max_body":1,"theme":"dark","capture":true,"capture_empty":"all","capture_https":"decrypt","capture_hosts":[],"hosts_profile":"","capture_ws_ping":false,"max_ws_messages":1000}`),
-		[]byte(`{"proxy":"127.0.0.1:8080","ui":"127.0.0.1:8081","max_flows":1,"max_body":1,"theme":"dark","x":1,"capture":true,"capture_empty":"all","capture_https":"decrypt","capture_hosts":[],"hosts_profile":"","capture_ws_ping":false,"max_ws_messages":1000}`),
+		[]byte(`{"proxy":null,"ui":"127.0.0.1:8081","max_flows":1,"max_body":1,"theme":"dark","capture":true,"capture_empty":"all","capture_https":"decrypt","capture_hosts":[],"hosts_profile":"","mock_profile":"","capture_ws_ping":false,"max_ws_messages":1000}`),
+		[]byte(`{"proxy":"127.0.0.1:8080","ui":"127.0.0.1:8081","max_flows":1,"max_body":1,"theme":"dark","x":1,"capture":true,"capture_empty":"all","capture_https":"decrypt","capture_hosts":[],"hosts_profile":"","mock_profile":"","capture_ws_ping":false,"max_ws_messages":1000}`),
 	} {
 		if _, err := ParseJSON(body); err == nil {
 			t.Fatalf("accepted %s", body)
@@ -123,14 +158,14 @@ func TestParseJSON(t *testing.T) {
 	if !errors.Is(err, ErrMissingField) {
 		t.Fatal(err)
 	}
-	_, err = ParseJSON([]byte(`{"proxy":null,"ui":"nope","max_flows":1,"max_body":1,"theme":"dark","capture":true,"capture_empty":"all","capture_https":"decrypt","capture_hosts":[],"hosts_profile":"","capture_ws_ping":false,"max_ws_messages":1000}`))
+	_, err = ParseJSON([]byte(`{"proxy":null,"ui":"nope","max_flows":1,"max_body":1,"theme":"dark","capture":true,"capture_empty":"all","capture_https":"decrypt","capture_hosts":[],"hosts_profile":"","mock_profile":"","capture_ws_ping":false,"max_ws_messages":1000}`))
 	if !errors.Is(err, ErrUIAddress) {
 		t.Fatalf("present UI error wins over a missing proxy, got %v", err)
 	}
 }
 
 func TestParseJSONRejectsTrailingBytes(t *testing.T) {
-	valid := `{"proxy":"127.0.0.1:8080","ui":"127.0.0.1:8081","max_flows":1,"max_body":1,"theme":"dark","capture":true,"capture_empty":"all","capture_https":"decrypt","capture_hosts":[],"hosts_profile":"","capture_ws_ping":false,"max_ws_messages":1000}`
+	valid := `{"proxy":"127.0.0.1:8080","ui":"127.0.0.1:8081","max_flows":1,"max_body":1,"theme":"dark","capture":true,"capture_empty":"all","capture_https":"decrypt","capture_hosts":[],"hosts_profile":"","mock_profile":"","capture_ws_ping":false,"max_ws_messages":1000}`
 	for _, suffix := range []string{"]", "}{", valid} {
 		_, err := ParseJSON([]byte(valid + suffix))
 		if !errors.Is(err, ErrJSON) {
@@ -175,7 +210,7 @@ func TestParseJSONRequiresCaptureFields(t *testing.T) {
 	if !errors.Is(err, ErrMissingField) {
 		t.Fatal(err)
 	}
-	raw := []byte(`{"proxy":"127.0.0.1:8080","ui":"127.0.0.1:8081","max_flows":1,"max_body":1,"theme":"dark","capture":true,"capture_empty":"all","capture_https":"decrypt","capture_hosts":["Example.com"],"hosts_profile":"","capture_ws_ping":false,"max_ws_messages":1000}`)
+	raw := []byte(`{"proxy":"127.0.0.1:8080","ui":"127.0.0.1:8081","max_flows":1,"max_body":1,"theme":"dark","capture":true,"capture_empty":"all","capture_https":"decrypt","capture_hosts":["Example.com"],"hosts_profile":"","mock_profile":"","capture_ws_ping":false,"max_ws_messages":1000}`)
 	got, err := ParseJSON(raw)
 	if err != nil {
 		t.Fatal(err)
@@ -195,7 +230,7 @@ func TestWSConfigDefaultsAndRejects(t *testing.T) {
 	if err != nil || got.CaptureWSPing || got.MaxWSMessages != 1000 {
 		t.Fatalf("%+v %v", got, err)
 	}
-	base := `{"proxy":"127.0.0.1:8080","ui":"127.0.0.1:8081","max_flows":1,"max_body":1,"theme":"dark","capture":false,"capture_empty":"all","capture_https":"decrypt","capture_hosts":[],"hosts_profile":"","capture_ws_ping":true,"max_ws_messages":10}`
+	base := `{"proxy":"127.0.0.1:8080","ui":"127.0.0.1:8081","max_flows":1,"max_body":1,"theme":"dark","capture":false,"capture_empty":"all","capture_https":"decrypt","capture_hosts":[],"hosts_profile":"","mock_profile":"","capture_ws_ping":true,"max_ws_messages":10}`
 	got, err = ParseJSON([]byte(base))
 	if err != nil || !got.CaptureWSPing || got.MaxWSMessages != 10 {
 		t.Fatalf("%+v %v", got, err)

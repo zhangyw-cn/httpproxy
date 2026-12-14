@@ -186,6 +186,8 @@ func writeConfigError(w http.ResponseWriter, err error) {
 		status, msg = http.StatusBadRequest, "主机规则重复"
 	case errors.Is(err, config.ErrHostsProfile):
 		status, msg = http.StatusBadRequest, "Hosts 配置名必须是字符串"
+	case errors.Is(err, config.ErrMockProfile):
+		status, msg = http.StatusBadRequest, "Mock 配置名必须是字符串"
 	case errors.Is(err, config.ErrCaptureWSPing):
 		status, msg = http.StatusBadRequest, "记录 Ping/Pong 必须是布尔值"
 	case errors.Is(err, config.ErrMaxWSMessages):
