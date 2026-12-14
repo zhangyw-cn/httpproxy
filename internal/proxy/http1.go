@@ -254,7 +254,19 @@ func (p *Proxy) handleRequest(conn net.Conn, client *bufio.Reader, req *http.Req
 	}
 	upReq := req
 	if mockForward(mockOut) {
-		upReq = forwardRequest(req, mockOut)
+		rewritten, err := forwardRequest(req, mockOut)
+		if err != nil {
+			// The flow, when recorded, was already started above. Finish that
+			// record instead of writing a second one.
+			p.writeMockError(conn, req, scheme, host, false, mockOut, mockName, err)
+			if rec != nil {
+				f.StatusCode = http.StatusBadGateway
+				f.Error = mockFailureText(err)
+				p.finishRecord(rec, nil, nil)
+			}
+			return false
+		}
+		upReq = rewritten
 		if record && mockOut.ReqBodySet {
 			_, _ = io.Copy(io.Discard, req.Body)
 		}

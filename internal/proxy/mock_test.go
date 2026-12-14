@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -113,6 +114,95 @@ rule POST %s/hit {
 	f := waitUpdatedFlow(t, sink)
 	if f.MockUpstream == nil || f.MockUpstream.StatusCode != http.StatusInternalServerError || headerValue(f.MockUpstream.Headers, "X-Debug") != "1" {
 		t.Fatalf("mock upstream = %+v", f.MockUpstream)
+	}
+}
+
+func TestMockForwardAppliesPathWithSpace(t *testing.T) {
+	var gotMethod, gotPath, gotQuery string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod = r.Method
+		gotPath = r.URL.Path
+		gotQuery = r.URL.Query().Get("q")
+		_, _ = io.WriteString(w, "up")
+	}))
+	defer upstream.Close()
+	host := upstream.Listener.Addr().String()
+
+	p := startProxy(t, &memSink{}, 1024, nil)
+	p.SetMock(mustProgram(t, fmt.Sprintf(`
+rule GET %s/hit {
+    request { method POST; path "/search?q=$query.q"; }
+    forward;
+}
+`, host)))
+
+	target, err := url.Parse(upstream.URL + "/hit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := target.Query()
+	query.Set("q", "a b")
+	target.RawQuery = query.Encode()
+	req, err := http.NewRequest(http.MethodGet, target.String(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := proxyClient(t, p.Addr()).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK || string(body) != "up" {
+		t.Fatalf("response = %d %q", resp.StatusCode, body)
+	}
+	if gotMethod != http.MethodPost || gotPath != "/search" || gotQuery != "a b" {
+		t.Fatalf("upstream method=%q path=%q query=%q", gotMethod, gotPath, gotQuery)
+	}
+}
+
+func TestMockForwardDoesNotDialBadPath(t *testing.T) {
+	dialed := make(chan struct{}, 1)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		dialed <- struct{}{}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+	host := upstream.Listener.Addr().String()
+
+	sink := &memSink{}
+	p := startProxy(t, sink, 1024, nil)
+	p.SetMock(mustProgram(t, fmt.Sprintf(`
+rule GET %s/hit {
+    request { method POST; path "/%%zz"; }
+    forward;
+}
+`, host)))
+
+	resp, err := proxyClient(t, p.Addr()).Get(upstream.URL + "/hit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "mock rule failed: path is invalid"
+	if resp.StatusCode != http.StatusBadGateway || string(body) != want+"\n" {
+		t.Fatalf("response = %d %q", resp.StatusCode, body)
+	}
+	select {
+	case <-dialed:
+		t.Fatal("upstream was dialed")
+	default:
+	}
+	f := waitUpdatedFlow(t, sink)
+	if f.Error != want {
+		t.Fatalf("error=%q", f.Error)
 	}
 }
 

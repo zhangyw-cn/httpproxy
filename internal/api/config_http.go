@@ -11,6 +11,7 @@ import (
 	"github.com/zhangyw-cn/httpproxy/internal/capture"
 	"github.com/zhangyw-cn/httpproxy/internal/config"
 	"github.com/zhangyw-cn/httpproxy/internal/hosts"
+	"github.com/zhangyw-cn/httpproxy/internal/mock"
 	"github.com/zhangyw-cn/httpproxy/internal/proxy"
 )
 
@@ -63,6 +64,22 @@ func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 		pendingTable = table
 	}
 
+	next.MockProfile = strings.TrimSpace(next.MockProfile)
+	mockChanged := next.MockProfile != strings.TrimSpace(current.MockProfile)
+	var pendingProgram *mock.Program
+	if mockChanged {
+		if next.MockProfile != "" && !mock.ValidName(next.MockProfile) {
+			writeMockError(w, mock.ErrInvalidName)
+			return
+		}
+		prog, err := s.loadMockProgram(next.MockProfile)
+		if err != nil {
+			writeActiveMockError(w, err)
+			return
+		}
+		pendingProgram = prog
+	}
+
 	applied, err := s.session.SaveAndApply(next, s.applySaved)
 	if err != nil {
 		writeConfigError(w, err)
@@ -70,6 +87,9 @@ func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if hostsChanged {
 		s.applyHostsTable(next.HostsProfile, pendingTable)
+	}
+	if mockChanged {
+		s.applyMockProgram(next.MockProfile, pendingProgram)
 	}
 	writeJSON(w, http.StatusOK, struct {
 		File    config.Values `json:"file"`

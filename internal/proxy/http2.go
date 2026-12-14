@@ -115,7 +115,17 @@ func (p *Proxy) handleHTTP2Request(w http.ResponseWriter, req *http.Request, con
 	}
 	upReq := req
 	if mockForward(mockOut) {
-		upReq = forwardRequest(req, mockOut)
+		rewritten, err := forwardRequest(req, mockOut)
+		if err != nil {
+			p.writeMockErrorHTTP2(w, req, connectAuthority, false, mockOut, mockName, err)
+			if rec != nil {
+				f.StatusCode = http.StatusBadGateway
+				f.Error = mockFailureText(err)
+				p.finishRecord(rec, nil, nil)
+			}
+			return
+		}
+		upReq = rewritten
 		if record && mockOut.ReqBodySet && req.Body != nil {
 			_, _ = io.Copy(io.Discard, req.Body)
 		}

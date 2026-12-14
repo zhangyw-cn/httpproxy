@@ -151,7 +151,7 @@ func restoreRequestBody(req *http.Request, body []byte) {
 	req.TransferEncoding = nil
 }
 
-func forwardRequest(req *http.Request, out mock.Outcome) *http.Request {
+func forwardRequest(req *http.Request, out mock.Outcome) (*http.Request, error) {
 	clone := req.Clone(req.Context())
 	if clone.Header == nil {
 		clone.Header = make(http.Header)
@@ -159,11 +159,12 @@ func forwardRequest(req *http.Request, out mock.Outcome) *http.Request {
 	if out.Method != "" {
 		clone.Method = out.Method
 	}
-	if out.Path != "" && clone.URL != nil {
-		if u, err := url.ParseRequestURI(out.Path); err == nil {
-			clone.URL.Path = u.Path
-			clone.URL.RawPath = u.RawPath
-			clone.URL.RawQuery = u.RawQuery
+	if out.Path != "" {
+		if clone.URL == nil {
+			return nil, forwardPathError(out.Path)
+		}
+		if err := applyForwardPath(clone.URL, out.Path); err != nil {
+			return nil, err
 		}
 	}
 	for _, op := range out.ReqHeaders {
@@ -182,7 +183,44 @@ func forwardRequest(req *http.Request, out mock.Outcome) *http.Request {
 		clone.Header.Set("Content-Length", strconv.FormatInt(clone.ContentLength, 10))
 		clone.TransferEncoding = nil
 	}
-	return clone
+	return clone, nil
+}
+
+// applyForwardPath installs raw on u. raw is split on the first '?': the path
+// is parsed, and the raw query is stored for the upstream request line. A
+// space is percent-encoded so the parse can succeed and the request stays one
+// token. A path that still cannot be applied is a runtime error; the caller
+// must not dial.
+func applyForwardPath(u *url.URL, raw string) error {
+	if !strings.HasPrefix(raw, "/") {
+		return &mock.RuntimeError{Msg: "path must start with /"}
+	}
+	pathPart, queryPart, hasQuery := strings.Cut(raw, "?")
+	parsed, err := url.ParseRequestURI(strings.ReplaceAll(pathPart, " ", "%20"))
+	if err != nil || parsed.Opaque != "" || !strings.HasPrefix(parsed.Path, "/") {
+		return &mock.RuntimeError{Msg: "path is invalid"}
+	}
+	queryPart = strings.ReplaceAll(queryPart, " ", "%20")
+	if strings.IndexFunc(queryPart, isRequestLineControl) >= 0 {
+		return &mock.RuntimeError{Msg: "path is invalid"}
+	}
+	u.Opaque = ""
+	u.Path = parsed.Path
+	u.RawPath = parsed.RawPath
+	u.RawQuery = queryPart
+	u.ForceQuery = hasQuery && queryPart == ""
+	return nil
+}
+
+func forwardPathError(raw string) error {
+	if !strings.HasPrefix(raw, "/") {
+		return &mock.RuntimeError{Msg: "path must start with /"}
+	}
+	return &mock.RuntimeError{Msg: "path is invalid"}
+}
+
+func isRequestLineControl(r rune) bool {
+	return r < 0x20 || r == 0x7f
 }
 
 func applyMockResponse(resp *http.Response, out mock.Outcome) (mock.RespChange, error) {

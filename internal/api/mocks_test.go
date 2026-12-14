@@ -2,12 +2,15 @@ package api_test
 
 import (
 	"bytes"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/zhangyw-cn/httpproxy/internal/api"
 	"github.com/zhangyw-cn/httpproxy/internal/cert"
@@ -121,4 +124,154 @@ func TestMocks(t *testing.T) {
 	if overview.MockProfile != "本地" || overview.MockRules != 1 {
 		t.Fatalf("overview mock = %q/%d, want 本地/1", overview.MockProfile, overview.MockRules)
 	}
+}
+
+func TestPutConfigValidatesMockProfile(t *testing.T) {
+	dir, file, err := config.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := config.NewSession(dir, file, config.Overrides{}, file.Proxy, file.UI, file.MaxFlows, file.MaxBody)
+	profiles, err := mock.OpenProfiles(dir.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, err := cert.LoadOrCreate(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	px := proxy.New("127.0.0.1:0", nil, file.MaxBody, ca)
+	srv := api.New(store.New(file.MaxFlows), ca, session, px)
+	srv.SetMockProfiles(profiles)
+	if err := srv.InitMock(); err != nil {
+		t.Fatal(err)
+	}
+	errCh := make(chan error, 1)
+	go func() { errCh <- px.ListenAndServe() }()
+	t.Cleanup(func() {
+		_ = px.Close()
+		if err := <-errCh; err != nil {
+			t.Errorf("ListenAndServe: %v", err)
+		}
+	})
+	var addr string
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if addr = px.Addr(); addr != "" {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if addr == "" {
+		t.Fatal("proxy did not listen")
+	}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	dialed := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		dialed++
+		_, _ = io.WriteString(w, "real")
+	}))
+	t.Cleanup(upstream.Close)
+	host := upstream.Listener.Addr().String()
+
+	res := postBody(t, ts.URL+"/api/mocks", `{"name":"旧"}`)
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("create 旧 status = %d", res.StatusCode)
+	}
+	res.Body.Close()
+	oldRule := fmt.Sprintf("rule GET %s/use { return { status 200; body \"old\"; } }\n", host)
+	res = putBody(t, ts.URL+"/api/mocks/"+url.PathEscape("旧"), `{"content":`+jsonString(oldRule)+`}`)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("save 旧 status = %d", res.StatusCode)
+	}
+	res = putBody(t, ts.URL+"/api/mocks", `{"active":"旧"}`)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("activate 旧 status = %d", res.StatusCode)
+	}
+
+	cfgPath := filepath.Join(dir.Path(), "config.yaml")
+	before, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(before, []byte("mock_profile: \"旧\"\n")) {
+		t.Fatalf("config.yaml before rejected save = %s", before)
+	}
+
+	res = putBody(t, ts.URL+"/api/config", configBody("missing"))
+	assertConfigError(t, res, http.StatusBadRequest, "配置不存在")
+	after, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatalf("config.yaml changed after missing mock_profile:\n%s", after)
+	}
+	if got := mockThrough(t, addr, upstream.URL+"/use"); got != "old" {
+		t.Fatalf("after rejected save body = %q, want old", got)
+	}
+
+	res = postBody(t, ts.URL+"/api/mocks", `{"name":"本地"}`)
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("create 本地 status = %d", res.StatusCode)
+	}
+	res.Body.Close()
+	newRule := fmt.Sprintf("rule GET %s/use { return { status 201; body \"new\"; } }\n", host)
+	res = putBody(t, ts.URL+"/api/mocks/"+url.PathEscape("本地"), `{"content":`+jsonString(newRule)+`}`)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("save 本地 status = %d", res.StatusCode)
+	}
+
+	res = putBody(t, ts.URL+"/api/config", configBody("本地"))
+	var snap struct {
+		File config.Values `json:"file"`
+	}
+	decodeJSON(t, res, &snap)
+	if snap.File.MockProfile != "本地" {
+		t.Fatalf("mock_profile = %q", snap.File.MockProfile)
+	}
+	saved, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(saved, []byte("mock_profile: \"本地\"\n")) {
+		t.Fatalf("config.yaml after valid save = %s", saved)
+	}
+	if got := mockThrough(t, addr, upstream.URL+"/use"); got != "new" || dialed != 0 {
+		t.Fatalf("after valid save body = %q dialed = %d", got, dialed)
+	}
+}
+
+func configBody(mockProfile string) string {
+	return fmt.Sprintf(`{"proxy":"127.0.0.1:8080","ui":"127.0.0.1:8081","max_flows":1000,"max_body":1048576,"theme":"dark","capture":false,"capture_empty":"all","capture_https":"decrypt","capture_hosts":[],"hosts_profile":"","mock_profile":%q,"capture_ws_ping":false,"max_ws_messages":1000}`, mockProfile)
+}
+
+func mockThrough(t *testing.T, proxyAddr, rawURL string) string {
+	t.Helper()
+	proxyURL, err := url.Parse("http://" + proxyAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{
+		Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL), DisableKeepAlives: true},
+		Timeout:   2 * time.Second,
+	}
+	resp, err := client.Get(rawURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
+		t.Fatalf("proxied status = %d body %q", resp.StatusCode, body)
+	}
+	return string(body)
 }
