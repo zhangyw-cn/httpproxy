@@ -1012,18 +1012,45 @@ func (p *parser) parseCond(inResponse bool) ([]cmp, error) {
 }
 
 func (p *parser) parseOperand(inResponse bool) (string, int, error) {
-	tok, err := p.next()
-	if err != nil {
-		return "", 0, err
+	p.skip()
+	if p.i >= len(p.src) {
+		return "", p.line, parseErr(p.line, "条件不完整")
 	}
-	switch tok.kind {
-	case tokString, tokNumber, tokIdent:
-		if _, err := scanVars(tok.text, tok.line, inResponse); err != nil {
-			return "", tok.line, err
+	line := p.line
+	if p.src[p.i] == '"' || p.src[p.i] == '`' {
+		breaks := p.src[p.i] == '`'
+		text, err := p.readString(line)
+		if err != nil {
+			return "", line, err
 		}
-		return tok.text, tok.line, nil
+		if _, err := scanVars(text, line, inResponse, breaks); err != nil {
+			return "", line, err
+		}
+		return text, line, nil
+	}
+	start := p.i
+	for p.i < len(p.src) && !operandStop(p.src[p.i]) {
+		p.i++
+	}
+	if start == p.i {
+		return "", line, parseErr(line, "条件不完整")
+	}
+	text := string(p.src[start:p.i])
+	if _, err := scanVars(text, line, inResponse, false); err != nil {
+		return "", line, err
+	}
+	return text, line, nil
+}
+
+// operandStop ends a condition operand. Brackets stay inside $query. and
+// $header. names. Operators, and, and ) are separate tokens after a space.
+func operandStop(c byte) bool {
+	switch c {
+	case ' ', '\t', '\n', '\r', '\v', '\f',
+		'=', '!', '>', '<', ')', '(', '{', '}', ';', ',', '"', '`', '#':
+		return true
 	default:
-		return "", tok.line, parseErr(tok.line, "条件不完整")
+		return false
 	}
 }
 
@@ -1050,17 +1077,18 @@ func (p *parser) parseValue(inResponse bool) (*value, error) {
 	}
 	line := p.line
 	if p.src[p.i] == '"' || p.src[p.i] == '`' {
+		breaks := p.src[p.i] == '`'
 		text, err := p.readString(line)
 		if err != nil {
 			return nil, err
 		}
-		return scanVars(text, line, inResponse)
+		return scanVars(text, line, inResponse, breaks)
 	}
 	text, vline, err := p.readRawValue()
 	if err != nil {
 		return nil, err
 	}
-	return scanVars(text, vline, inResponse)
+	return scanVars(text, vline, inResponse, true)
 }
 
 func (p *parser) readRawValue() (string, int, error) {
@@ -1102,11 +1130,12 @@ func (p *parser) parseBody(inResponse bool) (*bodyTpl, error) {
 	line := p.line
 	switch p.src[p.i] {
 	case '"', '`':
+		breaks := p.src[p.i] == '`'
 		text, err := p.readString(line)
 		if err != nil {
 			return nil, err
 		}
-		val, err := scanVars(text, line, inResponse)
+		val, err := scanVars(text, line, inResponse, breaks)
 		if err != nil {
 			return nil, err
 		}
@@ -1129,7 +1158,7 @@ func (p *parser) parseBody(inResponse bool) (*bodyTpl, error) {
 	if err != nil {
 		return nil, err
 	}
-	val, err := scanVars(text, vline, inResponse)
+	val, err := scanVars(text, vline, inResponse, true)
 	if err != nil {
 		return nil, err
 	}
@@ -1229,10 +1258,37 @@ func (w *jwalk) lineAt() int {
 	if off < 0 {
 		off = 0
 	}
-	if off > len(w.raw) {
-		off = len(w.raw)
-	}
+	off = jsonTokenStart(w.raw, off)
 	return w.base + bytes.Count(w.raw[:off], []byte("\n"))
+}
+
+// jsonTokenStart is the first byte of the next JSON token. InputOffset sits
+// on the byte after the previous token, before the whitespace and the comma
+// or colon Token skips.
+func jsonTokenStart(raw []byte, off int) int {
+	if off > len(raw) {
+		return len(raw)
+	}
+	off = skipJSONSpace(raw, off)
+	if off < len(raw) && (raw[off] == ':' || raw[off] == ',') {
+		off = skipJSONSpace(raw, off+1)
+	}
+	if off > len(raw) {
+		return len(raw)
+	}
+	return off
+}
+
+func skipJSONSpace(raw []byte, off int) int {
+	for off < len(raw) {
+		switch raw[off] {
+		case ' ', '\t', '\n', '\r':
+			off++
+		default:
+			return off
+		}
+	}
+	return off
 }
 
 func (w *jwalk) value(path []jsonStep) (*ordered, []jsonHit, error) {
@@ -1284,7 +1340,7 @@ func (w *jwalk) object(_ int, path []jsonStep) (*ordered, []jsonHit, error) {
 		if !ok {
 			return nil, nil, parseErr(keyLine, "JSON 无效")
 		}
-		keyVal, err := scanVars(key, keyLine, w.inResponse)
+		keyVal, err := scanVars(key, keyLine, w.inResponse, false)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1335,7 +1391,7 @@ func (w *jwalk) array(_ int, path []jsonStep) (*ordered, []jsonHit, error) {
 }
 
 func (w *jwalk) string(text string, line int, path []jsonStep, inKey bool, key string) (*ordered, []jsonHit, error) {
-	val, err := scanVars(text, line, w.inResponse)
+	val, err := scanVars(text, line, w.inResponse, false)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1409,7 +1465,7 @@ func (o *ordered) MarshalJSON() ([]byte, error) {
 	}
 }
 
-func scanVars(s string, line int, inResponse bool) (*value, error) {
+func scanVars(s string, line int, inResponse, sourceBreaks bool) (*value, error) {
 	v := &value{line: line, parts: []part{}}
 	var b strings.Builder
 	flush := func() {
@@ -1421,7 +1477,9 @@ func scanVars(s string, line int, inResponse bool) (*value, error) {
 	}
 	for i := 0; i < len(s); {
 		if s[i] == '\n' {
-			line++
+			if sourceBreaks {
+				line++
+			}
 			b.WriteByte('\n')
 			i++
 			continue

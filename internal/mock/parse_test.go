@@ -97,3 +97,38 @@ func TestParseQueryBracketName(t *testing.T) {
 		t.Fatalf("%#v", parts)
 	}
 }
+
+func TestParseConditionKeepsBracketName(t *testing.T) {
+	src := []byte(`rule GET api.example.com/a {
+    if ($query.filter[name] = 1) {
+        return { status 200; }
+    }
+}
+`)
+	p, err := Parse(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	left := p.rules[0].branches[0].cond[0].left
+	if !strings.Contains(left, "query.filter[name]") {
+		t.Fatalf("%q", left)
+	}
+}
+
+func TestParseStatusErrorUsesSourceLine(t *testing.T) {
+	cases := []struct {
+		src  string
+		want string
+	}{
+		{"rule GET api.example.com/a {\n    return { body \"\\n$status\"; }\n}\n", "第 2 行：$status 只能写在 response 里"},
+		{"rule GET api.example.com/a {\n    return { body { \"a\": \"x\\n$status\" }; }\n}\n", "第 2 行：$status 只能写在 response 里"},
+		{"rule GET api.example.com/a {\n    return {\n        body {\n            \"a\":\n            \"$status\"\n        };\n    }\n}\n", "第 5 行：$status 只能写在 response 里"},
+		{"rule GET api.example.com/a {\n    return { body `\n$status`; }\n}\n", "第 3 行：$status 只能写在 response 里"},
+	}
+	for _, tc := range cases {
+		_, err := Parse([]byte(tc.src))
+		if err == nil || err.Error() != tc.want {
+			t.Fatalf("got %v want %s\nsrc %q", err, tc.want, tc.src)
+		}
+	}
+}
