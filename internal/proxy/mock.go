@@ -19,7 +19,8 @@ import (
 )
 
 // SetMock stores the program used for later requests. A nil program stores
-// mock.Empty(). The program is not applied to an in-flight request.
+// mock.Empty(). The profile name is left unchanged. The program is not
+// applied to an in-flight request.
 func (p *Proxy) SetMock(prog *mock.Program) {
 	if prog == nil {
 		prog = mock.Empty()
@@ -30,11 +31,24 @@ func (p *Proxy) SetMock(prog *mock.Program) {
 }
 
 // SetMockProfileName stores the profile name recorded on flows that match a
-// rule. InitMock and the active-save path set it together with SetMock.
-// A request snapshots the name when its headers are in hand.
+// rule. It does not change the program. Prefer SetMockProfile when the name
+// and program are installed together.
 func (p *Proxy) SetMockProfileName(name string) {
 	p.mu.Lock()
 	p.mockName = name
+	p.mu.Unlock()
+}
+
+// SetMockProfile stores the profile name and program under one lock. A request
+// cannot snapshot the new name with the previous program. A nil program stores
+// mock.Empty(). An in-flight request keeps the snapshot taken with its headers.
+func (p *Proxy) SetMockProfile(name string, prog *mock.Program) {
+	if prog == nil {
+		prog = mock.Empty()
+	}
+	p.mu.Lock()
+	p.mockName = name
+	p.mockProg = prog
 	p.mu.Unlock()
 }
 
