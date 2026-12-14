@@ -14,6 +14,7 @@ import (
 	"github.com/zhangyw-cn/httpproxy/internal/config"
 	"github.com/zhangyw-cn/httpproxy/internal/flow"
 	"github.com/zhangyw-cn/httpproxy/internal/hosts"
+	"github.com/zhangyw-cn/httpproxy/internal/mock"
 	"github.com/zhangyw-cn/httpproxy/internal/proxy"
 	"github.com/zhangyw-cn/httpproxy/internal/store"
 )
@@ -37,6 +38,14 @@ type Server struct {
 	hostsErr      string
 	hostsModTime  time.Time
 	hostsSize     int64
+
+	mockProfiles *mock.Profiles
+	mockMu       sync.Mutex
+	mockActive   string
+	mockRules    int
+	mockErr      string
+	mockModTime  time.Time
+	mockSize     int64
 }
 
 func New(st *store.Store, ca *cert.Manager, session *config.Session, px *proxy.Proxy) *Server {
@@ -82,6 +91,13 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/hosts/{name}", s.putHost)
 	s.mux.HandleFunc("POST /api/hosts/{name}/rename", s.renameHost)
 	s.mux.HandleFunc("DELETE /api/hosts/{name}", s.deleteHost)
+	s.mux.HandleFunc("GET /api/mocks", s.listMocks)
+	s.mux.HandleFunc("POST /api/mocks", s.createMock)
+	s.mux.HandleFunc("PUT /api/mocks", s.activateMock)
+	s.mux.HandleFunc("GET /api/mocks/{name}", s.getMock)
+	s.mux.HandleFunc("PUT /api/mocks/{name}", s.putMock)
+	s.mux.HandleFunc("POST /api/mocks/{name}/rename", s.renameMock)
+	s.mux.HandleFunc("DELETE /api/mocks/{name}", s.deleteMock)
 	s.mux.HandleFunc("GET /api/flows", s.listFlows)
 	s.mux.HandleFunc("GET /api/flows/{id}", s.getFlow)
 	s.mux.HandleFunc("GET /api/flows/{id}/messages", s.wsMessages)

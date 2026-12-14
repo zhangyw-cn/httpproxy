@@ -20,6 +20,9 @@ type overviewJSON struct {
 	HostsProfile  string           `json:"hosts_profile"`
 	HostsRules    int              `json:"hosts_rules"`
 	HostsError    string           `json:"hosts_error"`
+	MockProfile   string           `json:"mock_profile"`
+	MockRules     int              `json:"mock_rules"`
+	MockError     string           `json:"mock_error"`
 	Clients       []clients.Client `json:"clients"`
 }
 
@@ -30,7 +33,7 @@ func (s *Server) SetClients(t *clients.Tracker) {
 }
 
 // overview reports the running state for the 2s home poll. It refreshes the
-// active hosts file first, exactly like GET /api/hosts, so an external edit is
+// active hosts file, then the active mock file, so an external edit is
 // visible without a separate request.
 func (s *Server) overview(w http.ResponseWriter, _ *http.Request) {
 	if s.session == nil {
@@ -38,8 +41,10 @@ func (s *Server) overview(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	s.refreshActiveHosts()
+	s.refreshActiveMock()
 	_, runtime := s.session.Snapshot()
 	active, rules, hostsErr := s.hostsState()
+	mockActive, mockRules, mockErr := s.mockState()
 	snap := s.clients.Snapshot()
 	if snap == nil {
 		snap = []clients.Client{}
@@ -54,6 +59,9 @@ func (s *Server) overview(w http.ResponseWriter, _ *http.Request) {
 		HostsProfile:  active,
 		HostsRules:    rules,
 		HostsError:    hostsErr,
+		MockProfile:   mockActive,
+		MockRules:     mockRules,
+		MockError:     mockErr,
 		Clients:       snap,
 	})
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/zhangyw-cn/httpproxy/internal/clients"
 	"github.com/zhangyw-cn/httpproxy/internal/config"
 	"github.com/zhangyw-cn/httpproxy/internal/hosts"
+	"github.com/zhangyw-cn/httpproxy/internal/mock"
 	"github.com/zhangyw-cn/httpproxy/internal/proxy"
 	"github.com/zhangyw-cn/httpproxy/internal/store"
 	"github.com/zhangyw-cn/httpproxy/internal/ui"
@@ -77,6 +78,11 @@ func run(args []string) int {
 		fmt.Fprintf(os.Stderr, "hosts: %v\n", err)
 		return 1
 	}
+	mockProfiles, err := mock.OpenProfiles(dir.Path())
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "mock: %v\n", err)
+		return 1
+	}
 	tracker := clients.New()
 
 	session := config.NewSession(dir, file, config.Overrides{
@@ -92,10 +98,15 @@ func run(args []string) int {
 	proxyServer := proxy.New(runtime.Proxy, apiServer.Sink(), runtime.MaxBody, ca)
 	apiServer.SetProxy(proxyServer)
 	apiServer.SetHostsProfiles(profiles)
+	apiServer.SetMockProfiles(mockProfiles)
 	apiServer.SetClients(tracker)
 	proxyServer.SetClientTracker(tracker)
 	if err := apiServer.InitHosts(); err != nil {
 		fmt.Fprintf(os.Stderr, "hosts: %v\n", err)
+		return 1
+	}
+	if err := apiServer.InitMock(); err != nil {
+		fmt.Fprintf(os.Stderr, "mock: %v\n", err)
 		return 1
 	}
 	policy, err := capture.Compile(runtime.Capture, runtime.CaptureEmpty, runtime.CaptureHTTPS, runtime.CaptureHosts)

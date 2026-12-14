@@ -15,6 +15,7 @@ import (
 	"github.com/zhangyw-cn/httpproxy/internal/cert"
 	"github.com/zhangyw-cn/httpproxy/internal/clients"
 	"github.com/zhangyw-cn/httpproxy/internal/hosts"
+	"github.com/zhangyw-cn/httpproxy/internal/mock"
 )
 
 const selfProxyMessage = "refusing to proxy to the proxy's own listen address"
@@ -55,6 +56,7 @@ type Proxy struct {
 	upstreamDisableKeepAlive bool
 	hostsName                string
 	hostsTable               hosts.Table
+	mockProg                 *mock.Program
 	sessions                 tls.ClientSessionCache
 	sniTransports            []sniTransport
 	recordQueue              int
