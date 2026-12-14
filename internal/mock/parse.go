@@ -844,6 +844,9 @@ func (p *parser) parseBlockContents(place blockPlace, allowIf bool) (*block, err
 			break
 		}
 		if tok.kind == tokIdent && tok.text == "if" {
+			if len(b.ifs) > 0 {
+				return nil, parseErr(tok.line, "response 里不能再写 if")
+			}
 			if !allowIf {
 				return nil, parseErr(tok.line, "if 不能嵌套")
 			}
@@ -1149,7 +1152,7 @@ func (p *parser) atWord(word string) bool {
 func (p *parser) parseJSONBody(line int, inResponse bool) (*bodyTpl, error) {
 	raw, n, err := takeJSON(p.src[p.i:])
 	if err != nil {
-		return nil, parseErr(line, "JSON 无效")
+		return nil, parseErr(jsonErrLine(line, p.src[p.i:], err), "JSON 无效")
 	}
 	p.consume(n)
 	tree, hits, err := walkJSON(raw, line, inResponse)
@@ -1163,6 +1166,21 @@ func (p *parser) parseJSONBody(line int, inResponse bool) (*bodyTpl, error) {
 		return nil, err
 	}
 	return &bodyTpl{json: raw, tree: tree, vars: hits, line: line}, nil
+}
+
+func jsonErrLine(start int, src []byte, err error) int {
+	var syn *json.SyntaxError
+	if !errors.As(err, &syn) {
+		return start
+	}
+	off := int(syn.Offset)
+	if off < 0 {
+		off = 0
+	}
+	if off > len(src) {
+		off = len(src)
+	}
+	return start + bytes.Count(src[:off], []byte("\n"))
 }
 
 func takeJSON(src []byte) (json.RawMessage, int, error) {
@@ -1472,7 +1490,7 @@ func varStop(r rune) bool {
 		return true
 	}
 	switch r {
-	case '"', '\'', '`', '(', ')', '{', '}', '[', ']', ';', ',':
+	case '"', '\'', '`', '(', ')', '{', '}', ';', ',':
 		return true
 	default:
 		return false
