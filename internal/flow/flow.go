@@ -7,6 +7,13 @@ type Header struct {
 	Value string `json:"value"`
 }
 
+type MockUpstream struct {
+	Method     string   `json:"method"`
+	Path       string   `json:"path"`
+	Headers    []Header `json:"headers"`
+	StatusCode int      `json:"status_code"`
+}
+
 type Flow struct {
 	ID          string   `json:"id"`
 	Scheme      string   `json:"scheme"`
@@ -34,9 +41,12 @@ type Flow struct {
 	// UpstreamAddr and HostsProfile are set only when a hosts profile rewrote
 	// the dial target. The Host header and TLS ServerName still use the
 	// original domain.
-	UpstreamAddr string `json:"upstream_addr,omitempty"`
-	HostsProfile string `json:"hosts_profile,omitempty"`
-	WebSocket    bool   `json:"websocket,omitempty"`
+	UpstreamAddr string        `json:"upstream_addr,omitempty"`
+	HostsProfile string        `json:"hosts_profile,omitempty"`
+	WebSocket    bool          `json:"websocket,omitempty"`
+	MockRule     string        `json:"mock_rule,omitempty"`
+	MockProfile  string        `json:"mock_profile,omitempty"`
+	MockUpstream *MockUpstream `json:"mock_upstream,omitempty"`
 }
 
 // FlowSummary is list/WS payload without bodies.
@@ -58,6 +68,7 @@ type FlowSummary struct {
 	Error         string    `json:"error,omitempty"`
 	ClientAddr    string    `json:"client_addr"`
 	WebSocket     bool      `json:"websocket,omitempty"`
+	MockRule      string    `json:"mock_rule,omitempty"`
 }
 
 type WSDirection string
@@ -96,5 +107,6 @@ func (f Flow) Summary() FlowSummary {
 		StartedAt: f.StartedAt, FinishedAt: f.FinishedAt, DurationMs: f.DurationMs,
 		Error: f.Error, ClientAddr: f.ClientAddr,
 		WebSocket: f.WebSocket,
+		MockRule:  f.MockRule,
 	}
 }

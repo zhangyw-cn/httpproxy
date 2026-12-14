@@ -1,6 +1,7 @@
 package flow_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -35,5 +36,20 @@ func TestSummaryCopiesWebSocket(t *testing.T) {
 	f := flow.Flow{ID: "a", WebSocket: true, StatusCode: 101}
 	if !f.Summary().WebSocket {
 		t.Fatal("summary dropped websocket")
+	}
+}
+
+func TestSummaryCopiesMockRuleOnly(t *testing.T) {
+	f := flow.Flow{
+		ID: "1", MockRule: "GET api.example.com/a", MockProfile: "本地",
+		MockUpstream: &flow.MockUpstream{Method: "GET", Path: "/a", Headers: []flow.Header{}, StatusCode: 200},
+	}
+	s := f.Summary()
+	if s.MockRule != f.MockRule {
+		t.Fatalf("%q", s.MockRule)
+	}
+	b, _ := json.Marshal(s)
+	if bytes.Contains(b, []byte("mock_profile")) || bytes.Contains(b, []byte("mock_upstream")) {
+		t.Fatalf("%s", b)
 	}
 }
