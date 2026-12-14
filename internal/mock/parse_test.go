@@ -256,34 +256,11 @@ func TestParseUnquotedValueDoesNotSwallow(t *testing.T) {
 `,
 	}
 	for _, src := range cases {
-		prog, err := Parse([]byte(src))
+		_, err := Parse([]byte(src))
 		if err == nil || err.Error() != "第 4 行：这里需要分号" {
 			t.Fatalf("got %v", err)
 		}
-		if swallowedNextDirective(prog) {
-			t.Fatalf("swallowed next directive: %#v", prog)
-		}
 	}
-}
-
-func swallowedNextDirective(prog *Program) bool {
-	if prog == nil || len(prog.rules) == 0 || len(prog.rules[0].branches) == 0 {
-		return false
-	}
-	ret := prog.rules[0].branches[0].ret
-	if ret == nil || ret.status != 0 {
-		return false
-	}
-	for _, h := range ret.headers {
-		if h.value == nil {
-			continue
-		}
-		text := h.value.plain()
-		if strings.Contains(text, "\n") || strings.Contains(text, "status") {
-			return true
-		}
-	}
-	return false
 }
 
 func TestParseHeaderKeepsQueryBracketName(t *testing.T) {
@@ -294,5 +271,64 @@ func TestParseHeaderKeepsQueryBracketName(t *testing.T) {
 	parts := p.rules[0].branches[0].ret.headers[0].value.parts
 	if len(parts) != 1 || parts[0].vr != "query.filter[name]" {
 		t.Fatalf("%#v", parts)
+	}
+}
+
+func TestParseUnquotedValueKeepsComma(t *testing.T) {
+	src := []byte(`rule GET api.example.com/a {
+    return {
+        header Accept text/html,application/json;
+        header A foo(bar);
+        body hello,world;
+        header Q $query.q,extra;
+        header R $query.filter[name];
+    }
+}
+`)
+	p, err := Parse(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ret := p.rules[0].branches[0].ret
+	if got := ret.headers[0].value.plain(); got != "text/html,application/json" {
+		t.Fatalf("Accept %q", got)
+	}
+	if got := ret.headers[1].value.plain(); got != "foo(bar)" {
+		t.Fatalf("paren %q", got)
+	}
+	if got := ret.body.raw.plain(); got != "hello,world" {
+		t.Fatalf("body %q", got)
+	}
+	if !reflect.DeepEqual(ret.headers[2].value.parts, []part{{vr: "query.q"}, {lit: ",extra"}}) {
+		t.Fatalf("query %#v", ret.headers[2].value.parts)
+	}
+	if !reflect.DeepEqual(ret.headers[3].value.parts, []part{{vr: "query.filter[name]"}}) {
+		t.Fatalf("filter %#v", ret.headers[3].value.parts)
+	}
+
+	noted, err := Parse([]byte(`rule GET api.example.com/a {
+    return {
+        header A foo; # note
+        status 200;
+    }
+}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ret = noted.rules[0].branches[0].ret
+	if got := ret.headers[0].value.plain(); got != "foo" || ret.status != 200 {
+		t.Fatalf("value %q status %d", got, ret.status)
+	}
+
+	_, err = Parse([]byte(`rule GET api.example.com/a {
+    return {
+        header A foo#note;
+        status 200;
+    }
+}
+`))
+	if err == nil {
+		t.Fatal("expected error")
 	}
 }

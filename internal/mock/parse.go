@@ -1122,13 +1122,13 @@ func (p *parser) readRawValue() (string, int, error) {
 	return string(p.src[start:p.i]), line, nil
 }
 
-// rawValueStop ends an unquoted value. Brackets stay inside $query. and
-// $header. names. The semicolon is left for expect. skip drops the
-// whitespace and # comments that follow.
+// rawValueStop ends an unquoted value. The stopper is not consumed.
+// Commas and parentheses stay in the value; they end a $query. or $header.
+// name only. Brackets stay in the value. expect still sees ;, and skip
+// treats # as a comment.
 func rawValueStop(c byte) bool {
 	switch c {
-	case ' ', '\t', '\n', '\r', '\v', '\f',
-		'"', '`', '(', ')', '{', '}', ';', ',':
+	case ' ', '\t', '\n', '\r', '\v', '\f', '"', '`', ';', '#':
 		return true
 	default:
 		return false
