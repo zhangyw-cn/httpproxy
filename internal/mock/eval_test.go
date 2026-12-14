@@ -154,6 +154,25 @@ rule POST api.example.com/b {
 	}
 }
 
+func TestEvalEarlierStatusStreamsBody(t *testing.T) {
+	p := mustParse(t, `
+rule GET api.example.com/a {
+    forward;
+    response {
+        if ($status >= 500) { status 200; }
+        else if ($resp contains x) { body "y"; }
+    }
+}`)
+	out, err := p.Eval(req("GET", "api.example.com", "/a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := out.ApplyResponse(502, http.Header{}, nil, false)
+	if err != nil || !ch.StatusSet || ch.Status != 200 || ch.BodySet {
+		t.Fatalf("%v %#v", err, ch)
+	}
+}
+
 func TestEvalProbeResolutions(t *testing.T) {
 	t.Run("no fallthrough", func(t *testing.T) {
 		p := mustParse(t, `

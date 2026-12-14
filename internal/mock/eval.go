@@ -271,9 +271,6 @@ func winningResp(blk *block, sc *scope) (*block, error) {
 	if len(blk.ifs) == 0 {
 		return blk, nil
 	}
-	if !sc.respKnown && condsUse(blk.ifs, "resp") {
-		return nil, ErrNeedResp
-	}
 	br, ok, err := pickBranch(blk.ifs, true, sc.get)
 	if err != nil || !ok {
 		return nil, err
