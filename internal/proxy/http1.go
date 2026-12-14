@@ -84,7 +84,9 @@ func (p *Proxy) handleConnect(conn net.Conn, connectReq *http.Request) {
 	p.clientTunnel(conn, connectHost)
 
 	action := p.currentPolicy().Decide(true, connectAuthority)
-	if action == capture.Tunnel {
+	// Tunnel only when capture would tunnel and no rule host can match.
+	// A matching host is decrypted; an unmatched method or path still forwards.
+	if action == capture.Tunnel && !p.mockProgram().HostMayMatch(connectAuthority) {
 		p.spliceTunnel(conn, connectAuthority)
 		return
 	}
@@ -219,6 +221,16 @@ func (p *Proxy) handleRequest(conn net.Conn, client *bufio.Reader, req *http.Req
 			req.URL.Host = host
 		}
 	}
+
+	mockOut, mockName, mockErr := p.considerMock(req, websocket)
+	if mockErr != nil {
+		p.writeMockError(conn, req, scheme, host, record, mockOut, mockName, mockErr)
+		return false
+	}
+	if mockReturn(mockOut) {
+		return p.serveMockReturn(conn, req, scheme, host, record, clientClose, mockOut, mockName)
+	}
+
 	var f flow.Flow
 	var rec *flowRecord
 	var limit int64
@@ -237,7 +249,15 @@ func (p *Proxy) handleRequest(conn net.Conn, client *bufio.Reader, req *http.Req
 			f.UpstreamAddr = addr
 			f.HostsProfile = profile
 		}
+		noteMock(&f, mockOut, mockName)
 		rec, limit = p.startFlow(req, &f)
+	}
+	upReq := req
+	if mockForward(mockOut) {
+		upReq = forwardRequest(req, mockOut)
+		if record && mockOut.ReqBodySet {
+			_, _ = io.Copy(io.Discard, req.Body)
+		}
 	}
 	if p.isLoopbackTarget(req.URL) {
 		writeResponse(conn, http.StatusBadGateway, "Bad Gateway\n")
@@ -246,8 +266,8 @@ func (p *Proxy) handleRequest(conn net.Conn, client *bufio.Reader, req *http.Req
 		}
 		return false
 	}
-	prepareOutgoing(req, websocket)
-	resp, err := p.roundTrip(req, upstreamSNI)
+	prepareOutgoing(upReq, websocket)
+	resp, err := p.roundTrip(upReq, upstreamSNI)
 	if err != nil {
 		if errors.Is(err, errSelfProxy) {
 			writeResponse(conn, http.StatusBadGateway, selfProxyResponse)
@@ -260,6 +280,18 @@ func (p *Proxy) handleRequest(conn net.Conn, client *bufio.Reader, req *http.Req
 		return false
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if mockForward(mockOut) {
+		status := resp.StatusCode
+		ch, mockErr := applyMockResponse(resp, mockOut)
+		if mockErr != nil {
+			p.failMockUpstream(conn, nil, rec, &f, upReq, mockOut, status, mockErr)
+			return false
+		}
+		if record && mockUpstreamWanted(mockOut, ch) {
+			f.MockUpstream = mockUpstreamOf(upReq, mockOut, status)
+		}
+		applyRespChange(resp, ch)
+	}
 	if record {
 		f.StatusCode = resp.StatusCode
 		f.RespHeaders = copyHeaders(resp.Header)

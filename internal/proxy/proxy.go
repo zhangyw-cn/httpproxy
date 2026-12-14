@@ -57,6 +57,7 @@ type Proxy struct {
 	hostsName                string
 	hostsTable               hosts.Table
 	mockProg                 *mock.Program
+	mockName                 string
 	sessions                 tls.ClientSessionCache
 	sniTransports            []sniTransport
 	recordQueue              int

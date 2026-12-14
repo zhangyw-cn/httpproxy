@@ -82,6 +82,16 @@ func (p *Proxy) handleHTTP2Request(w http.ResponseWriter, req *http.Request, con
 		return
 	}
 
+	mockOut, mockName, mockErr := p.considerMock(req, isWebSocketRequest(req))
+	if mockErr != nil {
+		p.writeMockErrorHTTP2(w, req, connectAuthority, record, mockOut, mockName, mockErr)
+		return
+	}
+	if mockReturn(mockOut) {
+		p.serveMockReturnHTTP2(w, req, connectAuthority, record, mockOut, mockName)
+		return
+	}
+
 	var f flow.Flow
 	var rec *flowRecord
 	var limit int64
@@ -100,7 +110,15 @@ func (p *Proxy) handleHTTP2Request(w http.ResponseWriter, req *http.Request, con
 			f.UpstreamAddr = addr
 			f.HostsProfile = profile
 		}
+		noteMock(&f, mockOut, mockName)
 		rec, limit = p.startFlow(req, &f)
+	}
+	upReq := req
+	if mockForward(mockOut) {
+		upReq = forwardRequest(req, mockOut)
+		if record && mockOut.ReqBodySet && req.Body != nil {
+			_, _ = io.Copy(io.Discard, req.Body)
+		}
 	}
 	if p.isLoopbackTarget(req.URL) {
 		http.Error(w, "Bad Gateway", http.StatusBadGateway)
@@ -109,8 +127,8 @@ func (p *Proxy) handleHTTP2Request(w http.ResponseWriter, req *http.Request, con
 		}
 		return
 	}
-	prepareOutgoing(req, false)
-	resp, err := p.roundTrip(req, upstreamSNI)
+	prepareOutgoing(upReq, false)
+	resp, err := p.roundTrip(upReq, upstreamSNI)
 	if err != nil {
 		if errors.Is(err, errSelfProxy) {
 			http.Error(w, selfProxyMessage, http.StatusBadGateway)
@@ -123,6 +141,18 @@ func (p *Proxy) handleHTTP2Request(w http.ResponseWriter, req *http.Request, con
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if mockForward(mockOut) {
+		status := resp.StatusCode
+		ch, mockErr := applyMockResponse(resp, mockOut)
+		if mockErr != nil {
+			p.failMockUpstream(nil, w, rec, &f, upReq, mockOut, status, mockErr)
+			return
+		}
+		if record && mockUpstreamWanted(mockOut, ch) {
+			f.MockUpstream = mockUpstreamOf(upReq, mockOut, status)
+		}
+		applyRespChange(resp, ch)
+	}
 	if record {
 		f.StatusCode = resp.StatusCode
 		f.RespHeaders = copyHeaders(resp.Header)

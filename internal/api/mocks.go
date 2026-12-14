@@ -133,6 +133,7 @@ func (s *Server) applyMockProgramStat(name string, prog *mock.Program, modTime t
 	s.mockMu.Unlock()
 
 	if s.proxy != nil {
+		s.proxy.SetMockProfileName(name)
 		s.proxy.SetMock(prog)
 	}
 }
