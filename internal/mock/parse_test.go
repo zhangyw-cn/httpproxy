@@ -1,6 +1,7 @@
 package mock
 
 import (
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
@@ -130,5 +131,109 @@ func TestParseStatusErrorUsesSourceLine(t *testing.T) {
 		if err == nil || err.Error() != tc.want {
 			t.Fatalf("got %v want %s\nsrc %q", err, tc.want, tc.src)
 		}
+	}
+}
+
+func TestParseEmptySideBeforeIf(t *testing.T) {
+	cases := []string{
+		`rule GET api.example.com/a {
+    request { }
+    if ($query.x = 1) {
+        return { status 200; }
+    }
+}
+`,
+		`rule GET api.example.com/a {
+    response { }
+    if ($query.x = 1) {
+        return { status 200; }
+    }
+}
+`,
+	}
+	for _, src := range cases {
+		p, err := Parse([]byte(src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		brs := p.rules[0].branches
+		if len(brs) != 1 || brs[0].fwd != nil || brs[0].ret == nil || brs[0].ret.status != 200 {
+			t.Fatalf("%#v", brs)
+		}
+		if len(brs[0].cond) != 1 || !strings.Contains(brs[0].cond[0].left, "query.x") {
+			t.Fatalf("%#v", brs[0].cond)
+		}
+	}
+}
+
+func TestParseNonEmptyRequestBeforeIf(t *testing.T) {
+	src := []byte(`rule GET api.example.com/a {
+    request { header A 1; }
+    if ($query.x = 1) {
+        return { status 200; }
+    }
+}
+`)
+	_, err := Parse(src)
+	if err == nil || err.Error() != "第 3 行：if 不能和动作写在一起" {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestParseDollarTemplateRoundTrip(t *testing.T) {
+	src := []byte(`rule GET api.example.com/:id {
+    return { body { "$$$id": "a$$b$id" }; }
+}
+`)
+	p, err := Parse(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := p.rules[0].branches[0].ret.body
+	f := body.tree.fields[0]
+	keyWant := []part{{lit: "$"}, {vr: "id"}}
+	valWant := []part{{lit: "a$b"}, {vr: "id"}}
+	if !reflect.DeepEqual(f.keyVal.parts, keyWant) {
+		t.Fatalf("key parts %#v", f.keyVal.parts)
+	}
+	if !reflect.DeepEqual(f.val.val.parts, valWant) {
+		t.Fatalf("value parts %#v", f.val.val.parts)
+	}
+	keyAgain, err := scanVars(f.key, 1, false, false)
+	if err != nil || !reflect.DeepEqual(keyAgain.parts, keyWant) {
+		t.Fatalf("stored key %q parts %#v err %v", f.key, keyAgain, err)
+	}
+	valAgain, err := scanVars(f.val.text, 1, false, false)
+	if err != nil || !reflect.DeepEqual(valAgain.parts, valWant) {
+		t.Fatalf("stored text %q parts %#v err %v", f.val.text, valAgain, err)
+	}
+	var sawKey bool
+	for _, h := range body.vars {
+		if h.inKey {
+			sawKey = true
+			if h.key != f.key {
+				t.Fatalf("hit key %q field %q", h.key, f.key)
+			}
+		}
+		for _, step := range h.path {
+			if step.idx < 0 && step.key != f.key {
+				t.Fatalf("path key %q field %q", step.key, f.key)
+			}
+		}
+	}
+	if !sawKey {
+		t.Fatal("missing key hit")
+	}
+
+	plain, err := Parse([]byte("rule GET api.example.com/a { return { body { \"k\": \"$$\" }; } }\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := json.Marshal(plain.rules[0].branches[0].ret.body.tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(out) != `{"k":"$"}` {
+		t.Fatalf("%s", out)
 	}
 }

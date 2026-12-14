@@ -106,8 +106,9 @@ type bodyTpl struct {
 }
 
 // ordered is one JSON value. Object key order follows the file.
-// String text is what MarshalJSON writes. A string that contains variables
-// keeps them as $name in text until evaluation replaces text.
+// String text is what MarshalJSON writes. With no variables, $$ is already
+// collapsed to $. With variables, a literal $ is written as $$ and a
+// variable as $name, so scanning text yields the same parts.
 type ordered struct {
 	kind   int
 	fields []ordField
@@ -265,7 +266,21 @@ func (v *value) seed() string {
 	if !v.hasVar() {
 		return v.plain()
 	}
-	return v.expand(func(name string) string { return "$" + name })
+	var b strings.Builder
+	for _, pt := range v.parts {
+		if pt.vr != "" {
+			b.WriteByte('$')
+			b.WriteString(pt.vr)
+			continue
+		}
+		for i := 0; i < len(pt.lit); i++ {
+			if pt.lit[i] == '$' {
+				b.WriteByte('$')
+			}
+			b.WriteByte(pt.lit[i])
+		}
+	}
+	return b.String()
 }
 
 type tokenKind int
@@ -581,15 +596,15 @@ func hostStop(c byte) bool {
 	}
 }
 
+// errStartIf means request/response blocks were empty and the next word is if.
+// The if token is still unconsumed.
+var errStartIf = errors.New("mock: start if")
+
 func (p *parser) parseRuleBody() ([]branch, error) {
-	tok, err := p.peek()
-	if err != nil {
-		return nil, err
-	}
-	if tok.kind == tokIdent && tok.text == "if" {
+	br, err := p.parseAction(false)
+	if errors.Is(err, errStartIf) {
 		return p.parseIfChain(false)
 	}
-	br, err := p.parseAction(false)
 	if err != nil {
 		return nil, err
 	}
@@ -706,7 +721,7 @@ func (p *parser) parseAction(inIf bool) (branch, error) {
 			if br.ret != nil || br.fwd != nil {
 				return branch{}, parseErr(tok.line, "if 不能和动作写在一起")
 			}
-			return branch{}, parseErr(tok.line, "无法识别")
+			return branch{}, errStartIf
 		case "return":
 			if _, err := p.next(); err != nil {
 				return branch{}, err
@@ -1344,20 +1359,21 @@ func (w *jwalk) object(_ int, path []jsonStep) (*ordered, []jsonHit, error) {
 		if err != nil {
 			return nil, nil, err
 		}
+		storedKey := keyVal.seed()
 		if keyVal.hasVar() {
 			hits = append(hits, jsonHit{
 				path:  clonePath(path),
 				val:   keyVal,
 				inKey: true,
-				key:   key,
+				key:   storedKey,
 			})
 		}
-		childPath := append(clonePath(path), jsonStep{key: key, idx: -1})
+		childPath := append(clonePath(path), jsonStep{key: storedKey, idx: -1})
 		child, chits, err := w.value(childPath)
 		if err != nil {
 			return nil, nil, err
 		}
-		o.fields = append(o.fields, ordField{key: keyVal.seed(), keyVal: keyVal, val: child})
+		o.fields = append(o.fields, ordField{key: storedKey, keyVal: keyVal, val: child})
 		hits = append(hits, chits...)
 	}
 	endLine := w.lineAt()
