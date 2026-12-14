@@ -237,3 +237,62 @@ func TestParseDollarTemplateRoundTrip(t *testing.T) {
 		t.Fatalf("%s", out)
 	}
 }
+
+func TestParseUnquotedValueDoesNotSwallow(t *testing.T) {
+	cases := []string{
+		`rule GET api.example.com/a {
+    return {
+        header X-Debug 1
+        status 200;
+    }
+}
+`,
+		`rule GET api.example.com/a {
+    return {
+        header A 1 # note
+        status 200;
+    }
+}
+`,
+	}
+	for _, src := range cases {
+		prog, err := Parse([]byte(src))
+		if err == nil || err.Error() != "第 4 行：这里需要分号" {
+			t.Fatalf("got %v", err)
+		}
+		if swallowedNextDirective(prog) {
+			t.Fatalf("swallowed next directive: %#v", prog)
+		}
+	}
+}
+
+func swallowedNextDirective(prog *Program) bool {
+	if prog == nil || len(prog.rules) == 0 || len(prog.rules[0].branches) == 0 {
+		return false
+	}
+	ret := prog.rules[0].branches[0].ret
+	if ret == nil || ret.status != 0 {
+		return false
+	}
+	for _, h := range ret.headers {
+		if h.value == nil {
+			continue
+		}
+		text := h.value.plain()
+		if strings.Contains(text, "\n") || strings.Contains(text, "status") {
+			return true
+		}
+	}
+	return false
+}
+
+func TestParseHeaderKeepsQueryBracketName(t *testing.T) {
+	p, err := Parse([]byte("rule GET api.example.com/a { return { header Q $query.filter[name]; } }\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := p.rules[0].branches[0].ret.headers[0].value.parts
+	if len(parts) != 1 || parts[0].vr != "query.filter[name]" {
+		t.Fatalf("%#v", parts)
+	}
+}

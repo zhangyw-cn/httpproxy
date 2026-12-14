@@ -1103,7 +1103,7 @@ func (p *parser) parseValue(inResponse bool) (*value, error) {
 	if err != nil {
 		return nil, err
 	}
-	return scanVars(text, vline, inResponse, true)
+	return scanVars(text, vline, inResponse, false)
 }
 
 func (p *parser) readRawValue() (string, int, error) {
@@ -1112,29 +1112,27 @@ func (p *parser) readRawValue() (string, int, error) {
 	if p.i >= len(p.src) {
 		return "", line, parseErr(line, "缺少值")
 	}
-	var b strings.Builder
-	for p.i < len(p.src) {
-		c := p.src[p.i]
-		if c == ';' || c == '}' {
-			break
-		}
-		if c == '#' {
-			for p.i < len(p.src) && p.src[p.i] != '\n' {
-				p.i++
-			}
-			continue
-		}
-		if c == '\n' {
-			p.line++
-		}
-		b.WriteByte(c)
+	start := p.i
+	for p.i < len(p.src) && !rawValueStop(p.src[p.i]) {
 		p.i++
 	}
-	text := strings.TrimSpace(b.String())
-	if text == "" {
+	if start == p.i {
 		return "", line, parseErr(line, "缺少值")
 	}
-	return text, line, nil
+	return string(p.src[start:p.i]), line, nil
+}
+
+// rawValueStop ends an unquoted value. Brackets stay inside $query. and
+// $header. names. The semicolon is left for expect. skip drops the
+// whitespace and # comments that follow.
+func rawValueStop(c byte) bool {
+	switch c {
+	case ' ', '\t', '\n', '\r', '\v', '\f',
+		'"', '`', '(', ')', '{', '}', ';', ',':
+		return true
+	default:
+		return false
+	}
 }
 
 func (p *parser) parseBody(inResponse bool) (*bodyTpl, error) {
@@ -1173,7 +1171,7 @@ func (p *parser) parseBody(inResponse bool) (*bodyTpl, error) {
 	if err != nil {
 		return nil, err
 	}
-	val, err := scanVars(text, vline, inResponse, true)
+	val, err := scanVars(text, vline, inResponse, false)
 	if err != nil {
 		return nil, err
 	}
