@@ -82,6 +82,8 @@ omitted. `httpproxy` does not read `~/.httpproxy`.
   hosts/                   # mode 0700, created on startup
     测试环境.hosts
     预发.hosts
+  mocks/                   # mode 0700
+    本地.mock
 ```
 
 `.gitignore` is written as `*` only when that file is absent. An existing
@@ -99,6 +101,7 @@ capture_empty: all
 capture_https: decrypt
 capture_hosts: []
 hosts_profile: ""
+mock_profile: ""
 capture_ws_ping: false
 max_ws_messages: 1000
 ```
@@ -121,8 +124,8 @@ curl -x http://127.0.0.1:8080 http://example.com
 
 ## Panels
 
-The UI has a narrow activity bar on the left with four entries: **首页** (home),
-**抓包** (capture), **Hosts**, and a gear for **设置** (settings) at the bottom.
+The UI has a narrow activity bar on the left with five entries: **首页** (home),
+**抓包** (capture), **Hosts**, **Mock**, and a gear for **设置** (settings) at the bottom.
 The old top bar is gone. Home is the default panel, and the last panel is not
 remembered.
 
@@ -134,6 +137,8 @@ remembered.
   **上游** (upstream) section only when a hosts override was applied: the
   original target, the address actually dialed, and the profile name.
 - **Hosts** manages hosts profiles and lets you create, edit, rename, delete,
+  activate, and deactivate them.
+- **Mock** manages mock profiles and lets you create, edit, rename, delete,
   activate, and deactivate them.
 - **Settings** keeps only app-level values: theme, proxy address, UI address,
   retained flow count, and the response body limit. Capture rules are not here;
@@ -223,6 +228,29 @@ A profile that is active at startup must exist and parse; otherwise the process
 exits with a `hosts:` error instead of silently falling back to real DNS. If the
 active file is edited into invalid content while running, the last good rules
 keep working and the Home and Hosts panels show a warning.
+
+## Mock profiles
+
+Each profile is a UTF-8 file under `.httpproxy/mocks/`. The name is the file
+name without `.mock`, and the active name is `mock_profile` in `config.yaml`.
+An empty `mock_profile` leaves forwarding unchanged.
+
+The file language is the `rule` / `return` / `forward` form. This profile
+returns 200 `ok` for `GET api.example.com/health`:
+
+```text
+rule GET api.example.com/health {
+    return {
+        status 200;
+        body "ok";
+    }
+}
+```
+
+`return` answers the client without dialing upstream. `forward` sends the
+request on. Enabling a profile decrypts HTTPS for hosts that appear in its
+rules, so those clients need the local CA even when capture is off. WebSocket
+is unchanged. Rules do not change the dial host. Hosts still does.
 
 ## Client sources
 
