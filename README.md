@@ -149,10 +149,12 @@ remembered.
 The `capture` setting is a single switch.
 
 - **Capture off:** plain HTTP is still forwarded normally but not recorded.
-  Every HTTPS `CONNECT` becomes a raw TCP tunnel: no leaf certificate is
-  issued, no CA is needed, and no new flows appear. Existing flows are kept and
-  can still be cleared. `capture_empty`, `capture_https`, and `capture_hosts`
-  do not apply while capture is off.
+  With no mock profile active, every HTTPS `CONNECT` stays a raw TCP tunnel:
+  no leaf certificate is issued, no CA is needed, and no new flows appear.
+  When a mock profile is active, HTTPS for a host that appears in its rules is
+  decrypted and needs the local CA. Existing flows are kept and can still be
+  cleared. `capture_empty`, `capture_https`, and `capture_hosts` do not apply
+  while capture is off.
 - **Capture on:** HTTPS is decrypted for recorded requests (and for unrecorded
   ones when `capture_https` is `decrypt`), following the rules in the capture
   panel:
@@ -172,10 +174,12 @@ The `capture` setting is a single switch.
 
 The capture switch is available on both Home and the capture panel and writes
 `capture` to `config.yaml`. The CA is needed whenever capture is on and HTTPS is
-decrypted, including HTTPS that is inspected but not recorded. It is not needed
-when capture is off, or for unmatched hosts when `capture_https` is `tunnel`.
-With capture off, clients see the origin certificate and must trust that
-instead.
+decrypted, including HTTPS that is inspected but not recorded. It is also
+needed when capture is off and a mock profile is active, for HTTPS hosts that
+appear in its rules. It is not needed when capture is off and no mock profile
+is active, or for unmatched hosts when `capture_https` is `tunnel`. With
+capture off and no mock profile active, clients see the origin certificate and
+must trust that instead.
 
 ## Hosts overrides
 
@@ -267,8 +271,11 @@ process attribution — `httpproxy` cannot tell which application made a request
 
 ## Install the CA certificate
 
-The CA is only needed for capture-on HTTPS inspection. Download it from the
-**下载 CA** button on Home, or use `<workdir>/.httpproxy/ca.crt` directly.
+The CA is needed for capture-on HTTPS inspection, and also when capture is off
+and a mock profile is active: HTTPS for a host that appears in its rules is
+decrypted and needs the local CA. With capture off and no mock profile active,
+`CONNECT` stays a tunnel and no CA is needed. Download it from the **下载 CA**
+button on Home, or use `<workdir>/.httpproxy/ca.crt` directly.
 Import it as a trusted root certificate using your operating system or browser
 certificate manager:
 
