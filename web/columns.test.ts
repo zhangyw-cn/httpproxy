@@ -58,7 +58,7 @@ describe('catalog', () => {
       [
         ['name', '名称', true, 'auto', 'left', true],
         ['host', '主机', false, 180, 'left', true],
-        ['status', '状态', false, 80, 'left', true],
+        ['status', '状态', false, 120, 'left', true],
         ['method', '方法', false, 72, 'left', true],
         ['version', '版本', false, 72, 'left', true],
         ['size', '大小', false, 80, 'right', true],
@@ -236,10 +236,10 @@ describe('layout helpers', () => {
 
   it('sums 160 for the name column plus fixed widths', () => {
     assert.equal(tableMinWidth([]), 160)
-    assert.equal(tableMinWidth(DEFAULT_VISIBLE), 724)
+    assert.equal(tableMinWidth(DEFAULT_VISIBLE), 764)
     assert.equal(
       tableMinWidth(['host', 'status', 'method', 'version', 'size', 'reqSize', 'time', 'started', 'client', 'error']),
-      1272,
+      1312,
     )
   })
 })

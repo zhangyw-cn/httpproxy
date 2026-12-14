@@ -5,6 +5,7 @@ import ActivityBar from './components/ActivityBar'
 import CapturePane from './components/CapturePane'
 import HomePane from './components/HomePane'
 import HostsPane from './components/HostsPane'
+import MockPane from './components/MockPane'
 import SettingsPane from './components/SettingsPane'
 import { loadDock, saveDock } from './detailView'
 import type { ConfigSnapshot, Filters, Flow, FlowSummary, View } from './types'
@@ -194,12 +195,22 @@ export default function App() {
             onToggleCapture={() => void onToggle()}
             onOpenCapture={() => setView('capture')}
             onOpenHosts={() => setView('hosts')}
+            onOpenMock={() => setView('mock')}
             onConfigChanged={onSaved}
           />
         ) : null}
 
         {view === 'hosts' ? (
           <HostsPane
+            writeLocked={writeLocked}
+            beginWrite={beginWrite}
+            endWrite={endWrite}
+            onConfigChanged={onSaved}
+          />
+        ) : null}
+
+        {view === 'mock' ? (
+          <MockPane
             writeLocked={writeLocked}
             beginWrite={beginWrite}
             endWrite={endWrite}

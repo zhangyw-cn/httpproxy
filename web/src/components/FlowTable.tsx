@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { activeColumns, flowCell, tableMinWidth, type ColumnDef } from '../columns'
+import { mockMark } from '../mockView'
 import type { FlowSummary } from '../types'
 
 interface Props {
@@ -72,9 +73,24 @@ export default function FlowTable({ flows, selectedId, onSelect, visible }: Prop
                 {cols.map((c) => {
                   const cell = c.id === 'status' ? status : flowCell(c.id, f, formats)
                   const statusCls = c.id === 'status' && cell.statusClass ? ` ${cell.statusClass}` : ''
+                  const mark = c.id === 'status' ? mockMark(f.mock_rule) : ''
                   return (
                     <td key={c.id} className={statusCls.trim()} style={colStyle(c)} title={cell.title}>
-                      {c.id === 'name' ? <span className="name-path">{cell.text}</span> : cell.text}
+                      {c.id === 'name' ? (
+                        <span className="name-path">{cell.text}</span>
+                      ) : c.id === 'status' ? (
+                        <>
+                          {cell.text}
+                          {mark !== '' ? (
+                            <>
+                              {' '}
+                              <span className="mock-mark">Mock</span>
+                            </>
+                          ) : null}
+                        </>
+                      ) : (
+                        cell.text
+                      )}
                     </td>
                   )
                 })}

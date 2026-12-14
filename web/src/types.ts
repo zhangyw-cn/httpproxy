@@ -1,4 +1,4 @@
-export type View = 'home' | 'capture' | 'hosts' | 'settings'
+export type View = 'home' | 'capture' | 'hosts' | 'mock' | 'settings'
 
 export interface Header {
   name: string
@@ -23,6 +23,8 @@ export interface FlowSummary {
   error?: string
   client_addr: string
   websocket?: boolean
+  /** Set when a mock rule ran. Absent on ordinary flows. */
+  mock_rule?: string
 }
 
 /** Full flow; req_body / resp_body are base64 (Go []byte). */
@@ -37,6 +39,17 @@ export interface Flow extends FlowSummary {
   upstream_addr?: string
   /** Hosts profile that rewrote the dial address; absent otherwise. */
   hosts_profile?: string
+  /** Mock profile that handled this flow; present with mock_rule on the detail. */
+  mock_profile?: string
+  /** Upstream request a forward branch actually sent. */
+  mock_upstream?: MockUpstream
+}
+
+export interface MockUpstream {
+  method: string
+  path: string
+  headers: Header[]
+  status_code: number
 }
 
 export interface FlowEvent {
@@ -79,6 +92,7 @@ export interface ConfigValues {
   capture_https: 'decrypt' | 'tunnel'
   capture_hosts: string[]
   hosts_profile: string
+  mock_profile: string
   capture_ws_ping: boolean
   max_ws_messages: number
 }
@@ -107,6 +121,9 @@ export interface Overview {
   hosts_profile: string
   hosts_rules: number
   hosts_error: string
+  mock_profile: string
+  mock_rules: number
+  mock_error: string
   clients: ClientInfo[]
 }
 
@@ -138,4 +155,26 @@ export interface HostSaveResult {
   name: string
   rules: number
   warnings: HostWarning[]
+}
+
+export interface MockProfileInfo {
+  name: string
+  rules: number
+  error: string
+}
+
+export interface MocksList {
+  active: string
+  active_error: string
+  profiles: MockProfileInfo[]
+}
+
+export interface MockDetail {
+  name: string
+  content: string
+}
+
+export interface MockSaveResult {
+  name: string
+  rules: number
 }

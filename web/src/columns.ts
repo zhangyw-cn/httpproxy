@@ -12,7 +12,7 @@ export interface ColumnDef {
 export const COLUMNS: ColumnDef[] = [
   { id: 'name', label: '名称', locked: true, width: 'auto', align: 'left', defaultVisible: true },
   { id: 'host', label: '主机', locked: false, width: 180, align: 'left', defaultVisible: true },
-  { id: 'status', label: '状态', locked: false, width: 80, align: 'left', defaultVisible: true },
+  { id: 'status', label: '状态', locked: false, width: 120, align: 'left', defaultVisible: true },
   { id: 'method', label: '方法', locked: false, width: 72, align: 'left', defaultVisible: true },
   { id: 'version', label: '版本', locked: false, width: 72, align: 'left', defaultVisible: true },
   { id: 'size', label: '大小', locked: false, width: 80, align: 'right', defaultVisible: true },
@@ -81,6 +81,7 @@ export interface CellFlow {
   error?: string
   client_addr: string
   websocket?: boolean
+  mock_rule?: string
 }
 
 export interface CellFormats {

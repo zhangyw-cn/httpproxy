@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { activateHost, getConfig, getOverview, listHosts } from '../api'
+import { activateHost, activateMock, getConfig, getOverview, listHosts, listMocks } from '../api'
 import { captureActionLabel, rulesMark } from '../capture'
+import { caHint } from '../mockView'
 import { formatAgo, formatUptime, hostsSummary } from '../overview'
-import type { ConfigSnapshot, HostsList, Overview } from '../types'
+import type { ConfigSnapshot, HostsList, MocksList, Overview } from '../types'
 
 interface Props {
   snapshot: ConfigSnapshot | null
@@ -12,6 +13,7 @@ interface Props {
   onToggleCapture: () => void
   onOpenCapture: () => void
   onOpenHosts: () => void
+  onOpenMock: () => void
   onConfigChanged: (snapshot: ConfigSnapshot) => void
 }
 
@@ -30,6 +32,7 @@ export default function HomePane({
   onToggleCapture,
   onOpenCapture,
   onOpenHosts,
+  onOpenMock,
   onConfigChanged,
 }: Props) {
   const [overview, setOverview] = useState<Overview | null>(null)
@@ -37,6 +40,9 @@ export default function HomePane({
   const [hosts, setHosts] = useState<HostsList | null>(null)
   const [hostsBusy, setHostsBusy] = useState(false)
   const [hostsError, setHostsError] = useState('')
+  const [mocks, setMocks] = useState<MocksList | null>(null)
+  const [mocksBusy, setMocksBusy] = useState(false)
+  const [mocksError, setMocksError] = useState('')
   const [copied, setCopied] = useState(false)
   const copyTimer = useRef<number | undefined>(undefined)
 
@@ -76,6 +82,19 @@ export default function HomePane({
     void refreshHosts()
   }, [refreshHosts])
 
+  const refreshMocks = useCallback(async () => {
+    try {
+      setMocks(await listMocks())
+      setMocksError('')
+    } catch (err) {
+      setMocksError(err instanceof Error ? err.message : '无法读取 Mock 配置')
+    }
+  }, [])
+
+  useEffect(() => {
+    void refreshMocks()
+  }, [refreshMocks])
+
   const proxy = overview?.proxy ?? snapshot?.runtime.proxy ?? ''
   const capture = snapshot ? snapshot.file.capture : null
   const rules = rulesSummary(snapshot, loadError)
@@ -84,6 +103,12 @@ export default function HomePane({
   const activeProfile = profiles.find((profile) => profile.name === activeHost)
   const hostsCount = activeProfile ? activeProfile.rules : (overview?.hosts_rules ?? 0)
   const hostsWarn = overview?.hosts_error ?? ''
+  const mockProfiles = mocks?.profiles ?? []
+  const activeMock = mocks?.active ?? overview?.mock_profile ?? ''
+  const activeMockProfile = mockProfiles.find((profile) => profile.name === activeMock)
+  const mockCount = activeMockProfile ? activeMockProfile.rules : (overview?.mock_rules ?? 0)
+  const mockWarn = overview?.mock_error ?? ''
+  const hint = caHint(capture === true, activeMock !== '')
 
   const onCopy = () => {
     const clipboard: Clipboard | undefined = navigator.clipboard
@@ -111,6 +136,21 @@ export default function HomePane({
       setHostsError(err instanceof Error ? err.message : '无法启用 Hosts 配置')
     } finally {
       setHostsBusy(false)
+    }
+  }
+
+  const onActivateMock = async (name: string) => {
+    if (mocksBusy || name === activeMock) return
+    setMocksBusy(true)
+    setMocksError('')
+    try {
+      await activateMock(name)
+      onConfigChanged(await getConfig())
+      await refreshMocks()
+    } catch (err) {
+      setMocksError(err instanceof Error ? err.message : '无法启用 Mock 配置')
+    } finally {
+      setMocksBusy(false)
     }
   }
 
@@ -186,11 +226,40 @@ export default function HomePane({
       {hostsWarn ? <p className="notice">当前启用的 Hosts 配置有误：{hostsWarn}</p> : null}
 
       <div className="home-row">
+        <span className="home-label">Mock</span>
+        <span>{activeMock === '' ? '未配置' : `当前「${activeMock}」· ${mockCount} 条`}</span>
+        <select
+          className="input"
+          aria-label="启用 Mock 配置"
+          value={activeMock}
+          disabled={mocksBusy}
+          onChange={(event) => void onActivateMock(event.target.value)}
+        >
+          <option value="">不启用</option>
+          {activeMock !== '' && !mockProfiles.some((profile) => profile.name === activeMock) ? (
+            <option value={activeMock}>{activeMock}</option>
+          ) : null}
+          {mockProfiles.map((profile) => (
+            <option key={profile.name} value={profile.name}>
+              {profile.name}
+            </option>
+          ))}
+        </select>
+        <div className="home-actions">
+          <button className="btn" type="button" onClick={onOpenMock}>
+            管理
+          </button>
+        </div>
+      </div>
+      {mocksError ? <p className="notice">{mocksError}</p> : null}
+      {mockWarn ? <p className="notice">当前启用的 Mock 配置有误：{mockWarn}</p> : null}
+
+      <div className="home-row">
         <span className="home-label">CA</span>
         <a className="btn" href="/api/ca.crt" download="httpproxy-ca.crt">
           下载 CA
         </a>
-        {capture === false ? <span className="home-hint">抓包关闭时不需要安装证书</span> : null}
+        {hint ? <span className="home-hint">{hint}</span> : null}
       </div>
 
       <section className="home-section">

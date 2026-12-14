@@ -417,11 +417,33 @@ export default function FlowDetail({ flow, loading, dock, onToggleDock }: Props)
                 </div>
                 <div className="hdr-row"><dt>协议：</dt><dd>{flow.http_version}</dd></div>
                 <div className="hdr-row"><dt>远程地址：</dt><dd>{flow.client_addr}</dd></div>
+                {flow.mock_rule ? (
+                  <>
+                    <div className="hdr-row"><dt>Mock 配置：</dt><dd>{flow.mock_profile ?? ''}</dd></div>
+                    <div className="hdr-row"><dt>命中规则：</dt><dd>{flow.mock_rule}</dd></div>
+                  </>
+                ) : null}
                 {flow.error && (
                   <div className="hdr-row err"><dt>错误：</dt><dd>{flow.error}</dd></div>
                 )}
               </dl>
             </section>
+            {flow.mock_upstream ? (
+              <section className="hdr-section">
+                <h4>发给上游</h4>
+                <dl className="hdr-list">
+                  <div className="hdr-row"><dt>方法：</dt><dd>{flow.mock_upstream.method}</dd></div>
+                  <div className="hdr-row"><dt>路径：</dt><dd>{flow.mock_upstream.path}</dd></div>
+                  {(flow.mock_upstream.headers ?? []).map((header, index) => (
+                    <div key={index} className="hdr-row">
+                      <dt>{header.name}:</dt>
+                      <dd>{header.value === '' ? '(删除)' : header.value}</dd>
+                    </div>
+                  ))}
+                  <div className="hdr-row"><dt>上游状态码：</dt><dd>{flow.mock_upstream.status_code}</dd></div>
+                </dl>
+              </section>
+            ) : null}
             {flow.upstream_addr ? (
               <section className="hdr-section">
                 <h4>上游</h4>

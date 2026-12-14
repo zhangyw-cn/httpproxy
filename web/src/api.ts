@@ -9,6 +9,9 @@ import type {
   HostDetail,
   HostSaveResult,
   HostsList,
+  MockDetail,
+  MockSaveResult,
+  MocksList,
   Overview,
   WSMessagesResponse,
 } from './types'
@@ -111,6 +114,62 @@ export async function activateHost(name: string): Promise<HostsList> {
     body: JSON.stringify({ active: name }),
   })
   if (!r.ok) throw await readError(r, '无法启用 Hosts 配置')
+  return r.json()
+}
+
+export async function listMocks(): Promise<MocksList> {
+  const r = await fetch('/api/mocks')
+  if (!r.ok) throw await readError(r, '无法读取 Mock 配置')
+  return r.json()
+}
+
+export async function getMock(name: string): Promise<MockDetail> {
+  const r = await fetch(`/api/mocks/${encodeURIComponent(name)}`)
+  if (!r.ok) throw await readError(r, '无法读取 Mock 配置')
+  return r.json()
+}
+
+export async function saveMock(name: string, content: string): Promise<MockSaveResult> {
+  const r = await fetch(`/api/mocks/${encodeURIComponent(name)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content }),
+  })
+  if (!r.ok) throw await readError(r, '无法保存 Mock 配置')
+  return r.json()
+}
+
+/** POST /api/mocks returns 201 with an empty body. */
+export async function createMock(name: string): Promise<void> {
+  const r = await fetch('/api/mocks', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name }),
+  })
+  if (!r.ok) throw await readError(r, '无法创建 Mock 配置')
+}
+
+export async function renameMock(from: string, to: string): Promise<void> {
+  const r = await fetch(`/api/mocks/${encodeURIComponent(from)}/rename`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: to }),
+  })
+  if (!r.ok) throw await readError(r, '无法重命名 Mock 配置')
+}
+
+export async function deleteMock(name: string): Promise<void> {
+  const r = await fetch(`/api/mocks/${encodeURIComponent(name)}`, { method: 'DELETE' })
+  if (!r.ok) throw await readError(r, '无法删除 Mock 配置')
+}
+
+export async function activateMock(name: string): Promise<MocksList> {
+  const r = await fetch('/api/mocks', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ active: name }),
+  })
+  if (!r.ok) throw await readError(r, '无法启用 Mock 配置')
   return r.json()
 }
 
