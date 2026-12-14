@@ -1,10 +1,12 @@
 # httpproxy
 
 `httpproxy` is a local HTTP/HTTPS proxy with optional traffic capture and
-per-profile hosts overrides. With capture off it is an ordinary forwarding
-proxy: plain HTTP is forwarded untouched and HTTPS is tunneled end to end, with
-no CA certificate needed. Turn capture on and it also acts as a view-only
-man-in-the-middle debugging proxy that records requests and responses in memory
+per-profile hosts overrides. With capture off, plain HTTP is forwarded
+untouched and HTTPS is tunneled end to end with no CA certificate needed,
+unless an active mock profile matches the host. In that case that HTTPS is
+decrypted and the local CA is needed. Turn capture on and it also acts as a
+view-only man-in-the-middle debugging proxy that records requests and
+responses in memory
 and displays them in an embedded web UI.
 
 `httpproxy` forwards ordinary requests, responses, and WebSocket data frames
@@ -169,7 +171,8 @@ The `capture` setting is a single switch.
     TLS.
 - **Pause:** pausing is turning capture off. New records stop immediately, even
   for requests arriving on an already-decrypted connection; forwarding
-  continues, and new `CONNECT` requests are tunneled. Resuming applies the
+  continues, and new `CONNECT` requests are tunneled, except a host matched by
+  the active mock profile, which is still decrypted. Resuming applies the
   current rules to subsequent requests. Pausing does not clear existing flows.
 
 The capture switch is available on both Home and the capture panel and writes
