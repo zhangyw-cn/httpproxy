@@ -121,6 +121,7 @@ func (p *Proxy) handleHTTP2Request(w http.ResponseWriter, req *http.Request, con
 			if rec != nil {
 				f.StatusCode = http.StatusBadGateway
 				f.Error = mockFailureText(err)
+				discardRequestBody(req)
 				p.finishRecord(rec, nil, nil)
 			}
 			return

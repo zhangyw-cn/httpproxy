@@ -262,6 +262,7 @@ func (p *Proxy) handleRequest(conn net.Conn, client *bufio.Reader, req *http.Req
 			if rec != nil {
 				f.StatusCode = http.StatusBadGateway
 				f.Error = mockFailureText(err)
+				discardRequestBody(req)
 				p.finishRecord(rec, nil, nil)
 			}
 			return false

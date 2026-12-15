@@ -117,6 +117,79 @@ rule POST %s/hit {
 	}
 }
 
+func TestMockReplacedBodyDropsStaleValidators(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("ETag", `"old"`)
+		w.Header().Set("Content-MD5", "oldmd5")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte("upstream-gzip"))
+	}))
+	defer upstream.Close()
+	host := upstream.Listener.Addr().String()
+
+	p := startProxy(t, &memSink{}, 1024, nil)
+	client := proxyClient(t, p.Addr())
+	fetch := func() (*http.Response, []byte) {
+		t.Helper()
+		resp, err := client.Get(upstream.URL + "/hit")
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp, body
+	}
+
+	p.SetMock(mustProgram(t, fmt.Sprintf(`
+rule GET %s/hit {
+    forward;
+    response {
+        if ($status >= 500) {
+            status 200;
+            body { "error": "mock" };
+        }
+    }
+}
+`, host)))
+	resp, body := fetch()
+	if resp.StatusCode != http.StatusOK || string(body) != `{"error":"mock"}` {
+		t.Fatalf("response = %d %q", resp.StatusCode, body)
+	}
+	if enc, etag := resp.Header.Get("Content-Encoding"), resp.Header.Get("ETag"); enc != "" || etag != "" {
+		t.Fatalf("Content-Encoding=%q ETag=%q", enc, etag)
+	}
+	if resp.Header.Get("Content-MD5") != "" {
+		t.Fatalf("Content-MD5=%q", resp.Header.Get("Content-MD5"))
+	}
+
+	p.SetMock(mustProgram(t, fmt.Sprintf(`
+rule GET %s/hit {
+    forward;
+    response {
+        if ($status >= 500) {
+            status 200;
+            header Content-Encoding identity;
+            body { "error": "mock" };
+        }
+    }
+}
+`, host)))
+	resp, body = fetch()
+	if resp.StatusCode != http.StatusOK || string(body) != `{"error":"mock"}` {
+		t.Fatalf("identity response = %d %q", resp.StatusCode, body)
+	}
+	if resp.Header.Get("Content-Encoding") != "identity" {
+		t.Fatalf("Content-Encoding=%q", resp.Header.Get("Content-Encoding"))
+	}
+	if etag := resp.Header.Get("ETag"); etag != "" {
+		t.Fatalf("ETag=%q", etag)
+	}
+}
+
 func TestMockForwardAppliesPathWithSpace(t *testing.T) {
 	var gotMethod, gotPath, gotQuery string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -333,7 +406,8 @@ func TestMockBodyLimit(t *testing.T) {
 	p := startProxy(t, sink, 1024, nil)
 	p.SetMock(mustProgram(t, fmt.Sprintf("rule POST %s/big { return { status 201; body \"ok\"; } }\n", host)))
 
-	req, err := http.NewRequest(http.MethodPost, upstream.URL+"/big", bytes.NewReader(bytes.Repeat([]byte("a"), mock.MaxBytes+1)))
+	payload := bytes.Repeat([]byte("a"), mock.MaxBytes+1)
+	req, err := http.NewRequest(http.MethodPost, upstream.URL+"/big", bytes.NewReader(payload))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -359,6 +433,9 @@ func TestMockBodyLimit(t *testing.T) {
 	f := waitUpdatedFlow(t, sink)
 	if f.Error != want || f.MockRule != "POST "+host+"/big" {
 		t.Fatalf("error=%q rule=%q", f.Error, f.MockRule)
+	}
+	if len(f.ReqBody) == 0 || len(f.ReqBody) > 1024 || !bytes.HasPrefix(payload, f.ReqBody) {
+		t.Fatalf("request body len=%d", len(f.ReqBody))
 	}
 }
 

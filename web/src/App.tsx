@@ -52,6 +52,14 @@ export default function App() {
   }
   const writing = useRef(false)
   const [writeLocked, setWriteLocked] = useState(false)
+  const mockLeaveGuard = useRef<(() => boolean) | null>(null)
+  const registerMockLeaveGuard = useCallback((guard: (() => boolean) | null) => {
+    mockLeaveGuard.current = guard
+  }, [])
+  const selectView = (next: View) => {
+    if (view === 'mock' && next !== 'mock' && mockLeaveGuard.current && !mockLeaveGuard.current()) return
+    setView(next)
+  }
   const [toggleError, setToggleError] = useState('')
   const maxFlows = snapshot?.runtime.max_flows ?? 1000
   const filtersRef = useRef(filters)
@@ -184,7 +192,7 @@ export default function App() {
   return (
     <div className="app">
       <div className="shell">
-        <ActivityBar view={view} onSelect={setView} />
+        <ActivityBar view={view} onSelect={selectView} />
 
         {view === 'home' ? (
           <HomePane
@@ -193,9 +201,9 @@ export default function App() {
             captureBusy={writeLocked}
             captureError={toggleError}
             onToggleCapture={() => void onToggle()}
-            onOpenCapture={() => setView('capture')}
-            onOpenHosts={() => setView('hosts')}
-            onOpenMock={() => setView('mock')}
+            onOpenCapture={() => selectView('capture')}
+            onOpenHosts={() => selectView('hosts')}
+            onOpenMock={() => selectView('mock')}
             onConfigChanged={onSaved}
           />
         ) : null}
@@ -215,6 +223,7 @@ export default function App() {
             beginWrite={beginWrite}
             endWrite={endWrite}
             onConfigChanged={onSaved}
+            registerLeaveGuard={registerMockLeaveGuard}
           />
         ) : null}
 

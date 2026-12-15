@@ -9,6 +9,7 @@ import {
   renameMock,
   saveMock,
 } from '../api'
+import { confirmMockLeave } from '../mockView'
 import type { ConfigSnapshot, MockProfileInfo, MocksList } from '../types'
 
 interface Props {
@@ -16,9 +17,9 @@ interface Props {
   beginWrite: () => boolean
   endWrite: () => void
   onConfigChanged: (snapshot: ConfigSnapshot) => void
+  registerLeaveGuard: (guard: (() => boolean) | null) => void
 }
 
-const DISCARD_CONFIRM = '未保存的修改会丢失，继续？'
 const SAVED_FLASH_MS = 1500
 const PLACEHOLDER = `rule GET api.example.com/health {
     return {
@@ -33,7 +34,13 @@ function sameName(a: string, b: string): boolean {
 }
 
 /** Mock profile list + content editor; activation changes config.yaml. */
-export default function MockPane({ writeLocked, beginWrite, endWrite, onConfigChanged }: Props) {
+export default function MockPane({
+  writeLocked,
+  beginWrite,
+  endWrite,
+  onConfigChanged,
+  registerLeaveGuard,
+}: Props) {
   const [list, setList] = useState<MocksList | null>(null)
   const [listError, setListError] = useState('')
   const [selected, setSelected] = useState('')
@@ -52,6 +59,7 @@ export default function MockPane({ writeLocked, beginWrite, endWrite, onConfigCh
   const [renameError, setRenameError] = useState('')
   const savedTimer = useRef<number | undefined>(undefined)
   const detailRequest = useRef(0)
+  const confirmDiscardRef = useRef<() => boolean>(() => true)
 
   const profile = list?.profiles.find((p) => p.name === selected)
   const isActive = selected !== '' && sameName(selected, list?.active ?? '')
@@ -114,7 +122,13 @@ export default function MockPane({ writeLocked, beginWrite, endWrite, onConfigCh
 
   useEffect(() => () => window.clearTimeout(savedTimer.current), [])
 
-  const confirmDiscard = (): boolean => !dirty || window.confirm(DISCARD_CONFIRM)
+  const confirmDiscard = (): boolean => confirmMockLeave(dirty, (message) => window.confirm(message))
+  confirmDiscardRef.current = confirmDiscard
+
+  useEffect(() => {
+    registerLeaveGuard(() => confirmDiscardRef.current())
+    return () => registerLeaveGuard(null)
+  }, [registerLeaveGuard])
 
   const refreshConfig = async (fallback: string) => {
     try {

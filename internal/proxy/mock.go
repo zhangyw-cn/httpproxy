@@ -90,6 +90,7 @@ func (p *Proxy) mockDecision(req *http.Request) (mock.Outcome, string, error) {
 	if errors.Is(err, mock.ErrNeedBody) {
 		body, err = readMockBody(req.Body)
 		if err != nil {
+			unreadMockBody(req, body)
 			return out, name, err
 		}
 		buffered = true
@@ -98,6 +99,9 @@ func (p *Proxy) mockDecision(req *http.Request) (mock.Outcome, string, error) {
 		out, err = prog.Eval(mreq)
 	}
 	if err != nil {
+		if buffered {
+			unreadMockBody(req, body)
+		}
 		return out, name, err
 	}
 	if out.Kind == mock.KindPass {
@@ -109,6 +113,7 @@ func (p *Proxy) mockDecision(req *http.Request) (mock.Outcome, string, error) {
 	if !buffered {
 		body, err = readMockBody(req.Body)
 		if err != nil {
+			unreadMockBody(req, body)
 			return out, name, err
 		}
 	}
@@ -137,9 +142,27 @@ func readMockBody(body io.Reader) ([]byte, error) {
 		return nil, err
 	}
 	if int64(len(buf)) > mock.MaxBytes {
-		return nil, &mock.RuntimeError{Msg: "body exceeds " + strconv.Itoa(mock.MaxBytes) + " bytes"}
+		// Keep the prefix. The caller records it; the capture limit truncates storage.
+		return buf, &mock.RuntimeError{Msg: "body exceeds " + strconv.Itoa(mock.MaxBytes) + " bytes"}
 	}
 	return buf, nil
+}
+
+// unreadMockBody puts prefix back in front of the unread remainder of req.Body.
+// A failed mock still needs those bytes for the capture tee, and must not dial.
+func unreadMockBody(req *http.Request, prefix []byte) {
+	if req == nil || len(prefix) == 0 {
+		return
+	}
+	rest := req.Body
+	if rest == nil {
+		req.Body = io.NopCloser(bytes.NewReader(prefix))
+		return
+	}
+	req.Body = struct {
+		io.Reader
+		io.Closer
+	}{Reader: io.MultiReader(bytes.NewReader(prefix), rest), Closer: rest}
 }
 
 func restoreRequestBody(req *http.Request, body []byte) {
@@ -274,10 +297,29 @@ func applyRespChange(resp *http.Response, ch mock.RespChange) {
 		resp.Header.Set("Content-Length", strconv.FormatInt(resp.ContentLength, 10))
 		resp.TransferEncoding = nil
 		resp.Header.Del("Transfer-Encoding")
+		// The new body is not the gzip / hash the upstream validators describe.
+		// A response header the rule already set is left as written.
+		for _, name := range []string{"Content-Encoding", "ETag", "Content-MD5"} {
+			if !responseSetsHeader(ch.Headers, name) {
+				resp.Header.Del(name)
+			}
+		}
 		if old != nil {
 			_ = old.Close()
 		}
 	}
+}
+
+// responseSetsHeader reports whether the last change to name assigns a value.
+// An empty value deletes the header and does not count as set.
+func responseSetsHeader(headers []mock.HeaderOp, name string) bool {
+	set := false
+	for _, op := range headers {
+		if strings.EqualFold(op.Name, name) {
+			set = op.Value != ""
+		}
+	}
+	return set
 }
 
 func requestDirective(out mock.Outcome) bool {
@@ -384,7 +426,17 @@ func (p *Proxy) writeMockError(conn net.Conn, req *http.Request, scheme, host st
 	noteMock(&f, out, profile)
 	p.attachHosts(req, &f)
 	rec, _ := p.startFlow(req, &f)
+	// startFlow tees the original client body. Read it so the flow keeps a
+	// capture-limited copy. Nothing here is forwarded upstream.
+	discardRequestBody(req)
 	p.finishRecord(rec, nil, nil)
+}
+
+func discardRequestBody(req *http.Request) {
+	if req == nil || req.Body == nil {
+		return
+	}
+	_, _ = io.Copy(io.Discard, req.Body)
 }
 
 func (p *Proxy) serveMockReturn(conn net.Conn, req *http.Request, scheme, host string, record, clientClose bool, out mock.Outcome, profile string) bool {
@@ -400,7 +452,7 @@ func (p *Proxy) serveMockReturn(conn net.Conn, req *http.Request, scheme, host s
 	noteMock(&f, out, profile)
 	p.attachHosts(req, &f)
 	rec, limit := p.startFlow(req, &f)
-	_, _ = io.Copy(io.Discard, req.Body)
+	discardRequestBody(req)
 	respCapture := p.openBodyCapture(limit)
 	resp.Body = struct {
 		io.Reader
@@ -431,6 +483,7 @@ func (p *Proxy) writeMockErrorHTTP2(w http.ResponseWriter, req *http.Request, ho
 	noteMock(&f, out, profile)
 	p.attachHosts(req, &f)
 	rec, _ := p.startFlow(req, &f)
+	discardRequestBody(req)
 	p.finishRecord(rec, nil, nil)
 }
 
@@ -448,9 +501,7 @@ func (p *Proxy) serveMockReturnHTTP2(w http.ResponseWriter, req *http.Request, h
 	noteMock(&f, out, profile)
 	p.attachHosts(req, &f)
 	rec, limit := p.startFlow(req, &f)
-	if req.Body != nil {
-		_, _ = io.Copy(io.Discard, req.Body)
-	}
+	discardRequestBody(req)
 	respCapture := p.openBodyCapture(limit)
 	f.RespHeaders = copyHeaders(resp.Header)
 	copyResponseHeaders(w, resp.Header)
