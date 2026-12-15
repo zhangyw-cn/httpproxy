@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -274,4 +275,146 @@ func mockThrough(t *testing.T, proxyAddr, rawURL string) string {
 		t.Fatalf("proxied status = %d body %q", resp.StatusCode, body)
 	}
 	return string(body)
+}
+
+func TestMockRenameExternalEditAndLimits(t *testing.T) {
+	dir, file, err := config.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := config.NewSession(dir, file, config.Overrides{}, file.Proxy, file.UI, file.MaxFlows, file.MaxBody)
+	profiles, err := mock.OpenProfiles(dir.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, err := cert.LoadOrCreate(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	px := proxy.New("127.0.0.1:0", nil, file.MaxBody, ca)
+	srv := api.New(store.New(file.MaxFlows), ca, session, px)
+	srv.SetMockProfiles(profiles)
+	if err := srv.InitMock(); err != nil {
+		t.Fatal(err)
+	}
+	errCh := make(chan error, 1)
+	go func() { errCh <- px.ListenAndServe() }()
+	t.Cleanup(func() {
+		_ = px.Close()
+		if err := <-errCh; err != nil {
+			t.Errorf("ListenAndServe: %v", err)
+		}
+	})
+	var addr string
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if addr = px.Addr(); addr != "" {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if addr == "" {
+		t.Fatal("proxy did not listen")
+	}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "real")
+	}))
+	t.Cleanup(upstream.Close)
+	host := upstream.Listener.Addr().String()
+	cfgPath := filepath.Join(dir.Path(), "config.yaml")
+
+	res := postBody(t, ts.URL+"/api/mocks", `{"name":"本地"}`)
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("create status = %d", res.StatusCode)
+	}
+	res.Body.Close()
+	rule := fmt.Sprintf("rule GET %s/use { return { status 200; body \"kept\"; } }\n", host)
+	res = putBody(t, ts.URL+"/api/mocks/"+url.PathEscape("本地"), `{"content":`+jsonString(rule)+`}`)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("save status = %d", res.StatusCode)
+	}
+	res = putBody(t, ts.URL+"/api/mocks", `{"active":"本地"}`)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("activate status = %d", res.StatusCode)
+	}
+
+	res = postBody(t, ts.URL+"/api/mocks/"+url.PathEscape("本地")+"/rename", `{"name":"改名"}`)
+	if res.StatusCode != http.StatusNoContent {
+		t.Fatalf("rename status = %d", res.StatusCode)
+	}
+	res.Body.Close()
+	yaml, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(yaml, []byte("mock_profile: \"改名\"\n")) {
+		t.Fatalf("config.yaml after rename = %s", yaml)
+	}
+	if got := mockThrough(t, addr, upstream.URL+"/use"); got != "kept" {
+		t.Fatalf("after rename body = %q", got)
+	}
+
+	profilePath := filepath.Join(dir.Path(), "mocks", "改名.mock")
+	if err := os.WriteFile(profilePath, []byte("not a rule\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res = request(t, http.MethodGet, ts.URL+"/api/mocks")
+	var list struct {
+		Active      string `json:"active"`
+		ActiveError string `json:"active_error"`
+	}
+	decodeJSON(t, res, &list)
+	if list.Active != "改名" || list.ActiveError == "" {
+		t.Fatalf("list after external edit = %+v", list)
+	}
+	if got := mockThrough(t, addr, upstream.URL+"/use"); got != "kept" {
+		t.Fatalf("after bad external edit body = %q", got)
+	}
+
+	res = postBody(t, ts.URL+"/api/mocks", `{"name":"坏"}`)
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("create 坏 status = %d", res.StatusCode)
+	}
+	res.Body.Close()
+	if err := os.WriteFile(filepath.Join(dir.Path(), "mocks", "坏.mock"), []byte("not a rule\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	yamlBefore, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res = putBody(t, ts.URL+"/api/mocks", `{"active":"坏"}`)
+	assertConfigError(t, res, http.StatusBadRequest, "当前启用的 Mock 配置无效")
+	yamlAfter, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(yamlBefore, yamlAfter) {
+		t.Fatalf("mock_profile changed after bad activate:\n%s", yamlAfter)
+	}
+
+	res = postBody(t, ts.URL+"/api/mocks", `{"name":"大"}`)
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("create 大 status = %d", res.StatusCode)
+	}
+	res.Body.Close()
+	huge := strings.Repeat(" ", mock.MaxBytes+1)
+	beforeHuge, err := os.ReadFile(filepath.Join(dir.Path(), "mocks", "大.mock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res = putBody(t, ts.URL+"/api/mocks/"+url.PathEscape("大"), `{"content":`+jsonString(huge)+`}`)
+	assertConfigError(t, res, http.StatusBadRequest, "配置文件不能超过 1 MiB")
+	afterHuge, err := os.ReadFile(filepath.Join(dir.Path(), "mocks", "大.mock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(beforeHuge, afterHuge) {
+		t.Fatalf("oversize save wrote %d bytes", len(afterHuge))
+	}
 }

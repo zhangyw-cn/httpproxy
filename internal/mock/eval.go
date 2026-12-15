@@ -1,7 +1,6 @@
 package mock
 
 import (
-	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -90,6 +89,7 @@ type getter func(string) (string, error)
 type scope struct {
 	method, path, host string
 	query              url.Values
+	queryErr           error
 	header             http.Header
 	body               []byte
 	bodyKnown          bool
@@ -132,11 +132,13 @@ func (p *Program) Eval(req Request) (Outcome, error) {
 		if !ok {
 			continue
 		}
+		qv, qerr := queryValues(req.Path)
 		sc := &scope{
 			method:    req.Method,
 			path:      req.Path,
 			host:      host,
-			query:     queryValues(req.Path),
+			query:     qv,
+			queryErr:  qerr,
 			header:    req.Header,
 			body:      req.Body,
 			bodyKnown: req.BodyKnown,
@@ -386,7 +388,7 @@ func renderBody(tpl *bodyTpl, get getter) ([]byte, bool, error) {
 	if err := interpOrdered(root, get); err != nil {
 		return nil, false, err
 	}
-	buf, err := json.Marshal(root)
+	buf, err := root.MarshalJSON()
 	if err != nil {
 		return nil, false, err
 	}
@@ -495,6 +497,9 @@ func (sc *scope) get(name string) (string, error) {
 		return sc.host, nil
 	}
 	if key, ok := strings.CutPrefix(name, "query."); ok {
+		if sc.queryErr != nil {
+			return "", sc.queryErr
+		}
 		if sc.query == nil {
 			return "", nil
 		}
@@ -736,16 +741,19 @@ func matchPath(pattern, raw string) (map[string]string, bool) {
 	return caps, true
 }
 
-func queryValues(raw string) url.Values {
+func queryValues(raw string) (url.Values, error) {
 	_, q, ok := strings.Cut(raw, "?")
 	if !ok {
-		return url.Values{}
+		return url.Values{}, nil
 	}
-	v, _ := url.ParseQuery(q)
+	v, err := url.ParseQuery(q)
+	if err != nil {
+		return nil, &RuntimeError{Msg: "query is invalid"}
+	}
 	if v == nil {
-		return url.Values{}
+		return url.Values{}, nil
 	}
-	return v
+	return v, nil
 }
 
 func splitAuthority(authority string) (host string, port int, known bool) {

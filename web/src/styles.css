@@ -158,6 +158,10 @@ code, pre { font-family: var(--mono); }
 .st-redirect { color: var(--warn); }
 .st-pending { color: var(--text-muted); }
 .st-ok { color: var(--ok); }
+.mock-mark {
+  padding: 0 5px; border-radius: 3px; font-size: 10px; line-height: 16px;
+  color: var(--accent); background: var(--accent-bg);
+}
 
 /* Detail */
 .detail { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }

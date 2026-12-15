@@ -53,6 +53,12 @@ func TestParseRejects(t *testing.T) {
 		{"too many", strings.Repeat("rule GET api.example.com/a { return { status 200; } }\n", 101), "规则超过 100 条"},
 		{"size", strings.Repeat(" ", MaxBytes+1), "配置文件不能超过 1 MiB"},
 		{"utf8", "\xff", "配置文件必须是 UTF-8"},
+		{"query", "rule GET api.example.com/a?x=1 {\n return { status 200; }\n}\n", "第 1 行：查询串不参与匹配"},
+		{"space", "rule GET api.example.com/a {\n if ($query.a=1) { return { status 200; } }\n}\n", "第 2 行：比较符两边要留空格"},
+		{"dup status", "rule GET api.example.com/a {\n return { status 200; status 201; }\n}\n", "第 2 行：这条指令重复了"},
+		{"if in request", "rule GET api.example.com/a {\n request { if ($query.a = 1) { header A 1; } }\n forward;\n}\n", "第 2 行：这条指令不能写在这里"},
+		{"bang", "rule GET api.example.com/a {\n !\n}\n", "第 2 行：无法识别"},
+		{"resp", "rule GET api.example.com/a {\n return { body \"$resp\"; }\n}\n", "第 2 行：$resp 只能写在 response 里"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -328,7 +334,32 @@ func TestParseUnquotedValueKeepsComma(t *testing.T) {
     }
 }
 `))
-	if err == nil {
-		t.Fatal("expected error")
+	if err == nil || err.Error() != "第 4 行：这里需要分号" {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestParseAcceptsOneHundredRules(t *testing.T) {
+	p, err := Parse([]byte(strings.Repeat("rule GET api.example.com/a { return { status 200; } }\n", 100)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.RuleCount() != 100 {
+		t.Fatalf("rules %d", p.RuleCount())
+	}
+}
+
+func TestParseAcceptsHostForms(t *testing.T) {
+	p, err := Parse([]byte(`
+rule GET [::1]/a { return { status 200; } }
+rule GET *.example.com:8443/b { return { status 200; } }
+rule GET api.example.com/c { return { status 200; } }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"GET [::1]/a", "GET *.example.com:8443/b", "GET api.example.com/c"}
+	if !reflect.DeepEqual(p.MatchLines(), want) {
+		t.Fatalf("%#v", p.MatchLines())
 	}
 }

@@ -16,11 +16,12 @@ func TestDefaultsAndRoundTrip(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 	text := string(MarshalYAML(Defaults()))
-	for i, key := range []string{"proxy:", "ui:", "max_flows:", "max_body:", "theme:", "capture:", "capture_empty:", "capture_https:", "capture_hosts:", "hosts_profile:", "capture_ws_ping:", "max_ws_messages:"} {
+	keys := []string{"proxy:", "ui:", "max_flows:", "max_body:", "theme:", "capture:", "capture_empty:", "capture_https:", "capture_hosts:", "hosts_profile:", "mock_profile:", "capture_ws_ping:", "max_ws_messages:"}
+	for i, key := range keys {
 		if strings.Index(text, key) < 0 {
 			t.Fatalf("missing %s", key)
 		}
-		if i > 0 && strings.Index(text, key) < strings.Index(text, []string{"proxy:", "ui:", "max_flows:", "max_body:", "theme:", "capture:", "capture_empty:", "capture_https:", "capture_hosts:", "hosts_profile:", "capture_ws_ping:", "max_ws_messages:"}[i-1]) {
+		if i > 0 && strings.Index(text, key) < strings.Index(text, keys[i-1]) {
 			t.Fatalf("order %s", text)
 		}
 	}

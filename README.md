@@ -1,13 +1,14 @@
 # httpproxy
 
-`httpproxy` is a local HTTP/HTTPS proxy with optional traffic capture and
-per-profile hosts overrides. With capture off, plain HTTP is forwarded
-untouched and HTTPS is tunneled end to end with no CA certificate needed,
-unless an active mock profile matches the host. In that case that HTTPS is
-decrypted and the local CA is needed. Turn capture on and it also acts as a
-view-only man-in-the-middle debugging proxy that records requests and
-responses in memory
-and displays them in an embedded web UI.
+`httpproxy` is a local HTTP/HTTPS proxy with optional traffic capture,
+per-profile hosts overrides, and mock rules. With capture off, a request is
+forwarded as-is and HTTPS is tunneled end to end with no CA certificate
+needed, unless an active mock profile handles it. A matching rule can answer
+directly or change the request and the upstream response. HTTPS for a host
+named by a mock rule is decrypted, and the local CA is needed. Turn capture
+on and it also acts as a view-only man-in-the-middle debugging proxy that
+records requests and responses in memory and displays them in an embedded
+web UI.
 
 `httpproxy` forwards ordinary requests, responses, and WebSocket data frames
 unchanged, and it does not replay or persist captured traffic. When a browser
@@ -150,7 +151,7 @@ remembered.
 
 The `capture` setting is a single switch.
 
-- **Capture off:** plain HTTP is still forwarded normally but not recorded.
+- **Capture off:** plain HTTP is not recorded. It is forwarded as-is unless a mock rule handles it.
   With no mock profile active, every HTTPS `CONNECT` stays a raw TCP tunnel:
   no leaf certificate is issued, no CA is needed, and no new flows appear.
   When a mock profile is active, HTTPS for a host that appears in its rules is

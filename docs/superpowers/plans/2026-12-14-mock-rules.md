@@ -15,7 +15,7 @@
 - Keywords are English. Directives end with `;`. Blocks (`rule`, `if`, `else`, `return`, `request`, `response`) do not.
 - A file is UTF-8, at most 1048576 bytes, and at most 100 `rule` blocks. Parse failures do not write the file.
 - Parse errors that have a line are `第 N 行：` plus the reason, `N` starting at 1. File-level errors, with no line: `规则超过 100 条`, `配置文件不能超过 1 MiB`, `配置文件必须是 UTF-8`.
-- Runtime failures use `mock rule failed: ` plus one of: `body exceeds 1048576 bytes`, `invalid UTF-8`, `comparison is not an integer`, `method is invalid`, `path must start with /`. The HTTP body is that sentence plus `\n`. `flow.Error` is the sentence without the extra newline.
+- Runtime failures use `mock rule failed: ` plus one of: `body exceeds 1048576 bytes`, `invalid UTF-8`, `comparison is not an integer`, `method is invalid`, `path must start with /`, `path is invalid`, `query is invalid`. The HTTP body is that sentence plus `\n`. `flow.Error` is the sentence without the extra newline. `path is invalid` means the rewritten path cannot be written as a request line, so the proxy does not dial. `query is invalid` means a rule read a query string that is not valid percent-encoding.
 - `$status` and `$resp` are legal only inside `response`. Anywhere else is a parse error `第 N 行：$status 只能写在 response 里` (use `$resp` in the message when that is the variable).
 - `return` and `forward` in one branch: `第 N 行：return 和 forward 不能同时出现`.
 - A missing path, or a path that does not start with `/`: `第 N 行：路径必须以 / 开头`.

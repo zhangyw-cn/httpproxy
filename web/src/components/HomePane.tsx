@@ -108,7 +108,7 @@ export default function HomePane({
   const activeMockProfile = mockProfiles.find((profile) => profile.name === activeMock)
   const mockCount = activeMockProfile ? activeMockProfile.rules : (overview?.mock_rules ?? 0)
   const mockWarn = overview?.mock_error ?? ''
-  const hint = caHint(capture === true, activeMock !== '')
+  const hint = snapshot == null ? '' : caHint(capture === true, activeMock !== '')
 
   const onCopy = () => {
     const clipboard: Clipboard | undefined = navigator.clipboard

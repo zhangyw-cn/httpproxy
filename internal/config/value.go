@@ -64,7 +64,7 @@ var knownFields = map[string]struct{}{
 	"capture_https":   {},
 	"capture_hosts":   {},
 	"hosts_profile":   {},
-	"mock_profile":   {},
+	"mock_profile":    {},
 	"capture_ws_ping": {},
 	"max_ws_messages": {},
 }

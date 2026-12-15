@@ -116,7 +116,7 @@ rule POST api.example.com/v1/orders {
 
 主机写在路径的 `/` 之前，规则与抓包域名相同：`api.example.com`、`*.example.com`、`api.example.com:8443`，也可以是 IP。不写端口只匹配 80 和 443。`*.example.com` 不匹配 `example.com`。主机比较忽略大小写。路径必须从 `/` 开始，缺了是规则错误。
 
-路径按 `/` 分段，区分大小写。查询串不参与匹配。`/v1/users` 和 `/v1/users/` 是不同的路径。
+路径按 `/` 分段，区分大小写。查询串不参与匹配，匹配路径里写出 `?` 是规则错误。`/v1/users` 和 `/v1/users/` 是不同的路径。
 
 `:name` 只匹配一段。`name` 由字母、数字和 `_` 组成，至少一个字符，规则里用 `$name` 取值。同一个名字在一条匹配里出现两次，是规则错误。
 
@@ -124,7 +124,7 @@ rule POST api.example.com/v1/orders {
 
 ### 4.2 分支
 
-没有 `if` 时，`rule` 里只有一个动作。有 `if` 时写成 `if`、`else if`、`else`。`else if` 可以有多条，`else` 最多一条，并且放在最后。从上到下执行第一条成立的分支。可以不写 `else`；条件都不成立时，这条规则改为原样转发。`if` 里面不能再写 `if`。
+没有 `if` 时，`rule` 里只有一个动作。有 `if` 时写成 `if`、`else if`、`else`。`else if` 可以有多条，`else` 最多一条，并且放在最后。从上到下执行第一条成立的分支。可以不写 `else`；条件都不成立时，这条规则改为原样转发。`if` 里面不能再写 `if`。`request` 和 `return` 里也不能写 `if`。
 
 一个分支只能有一个动作，二选一：
 
@@ -148,7 +148,7 @@ rule POST api.example.com/v1/orders {
 | `method POST;` | `request` | 改请求方法 |
 | `path /v1/orders?x=1;` | `request` | 改路径和查询串。替换完成之后必须以 `/` 开头 |
 
-`method` 替换完成之后必须是只含字母的非空词，按写下来的大小写发出。`path` 可以带 `?` 查询串，替换完成之后必须以 `/` 开头。值里没有 `$` 时，这两条在保存时拒绝。值里有 `$` 时，替换后再检查，不满足则按第 5 节执行失败。
+`method` 替换完成之后必须是只含字母的非空词，按写下来的大小写发出。`path` 可以带 `?` 查询串，替换完成之后必须以 `/` 开头。值里没有 `$` 时，这两条在保存时拒绝。值里有 `$` 时，替换后再检查，不满足则按第 5 节执行失败。同一个块里 `status`、`body`、`method`、`path` 各只能写一次。
 
 ### 4.4 条件和变量
 
@@ -212,7 +212,7 @@ HTTPS 在 `CONNECT` 时只能看到主机。当前启用的配置里，只要有
 
 规则替换正文时，代理重新计算 `Content-Length`。JSON 正文发出去的是一行 JSON。
 
-执行失败时，客户端收到 502，正文是一行 `mock rule failed: ...`，以换行结束。已经开始的转发不会改成另一份半成品响应。上游自己连接失败时，仍用现在的 502 和错误记录，不算规则失败。
+执行失败时，客户端收到 502，正文是一行 `mock rule failed: ...`，以换行结束。已经开始的转发不会改成另一份半成品响应。上游自己连接失败时，仍用现在的 502 和错误记录，不算规则失败。这一句的原因是：`body exceeds 1048576 bytes`、`invalid UTF-8`、`comparison is not an integer`、`method is invalid`、`path must start with /`、`path is invalid`、`query is invalid`。`path is invalid` 表示替换后的路径无法写成请求行，这次请求不会发出。`query is invalid` 表示规则读到的查询串不是合法的百分号编码。
 
 Mock 不改变这条流量记不记录。抓包关闭，或抓包规则跳过它时，Mock 照样生效，只是不进列表。会记录时：
 

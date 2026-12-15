@@ -798,11 +798,10 @@ func (p *parser) parseAction(inIf bool) (branch, error) {
 		}
 	}
 	end, err := p.peek()
-	line := p.line
-	if err == nil {
-		line = end.line
+	if err != nil {
+		return branch{}, err
 	}
-	return finishAction(br, sawForward, needLine, line)
+	return finishAction(br, sawForward, needLine, end.line)
 }
 
 func (p *parser) takeSide(tok token, place blockPlace) (*block, error) {
@@ -863,7 +862,11 @@ func (p *parser) parseBlockContents(place blockPlace, allowIf bool) (*block, err
 				return nil, parseErr(tok.line, "response 里不能再写 if")
 			}
 			if !allowIf {
-				return nil, parseErr(tok.line, "if 不能嵌套")
+				msg := "这条指令不能写在这里"
+				if place == placeResponseInner {
+					msg = "if 不能嵌套"
+				}
+				return nil, parseErr(tok.line, msg)
 			}
 			if b.hasDirect() {
 				return nil, parseErr(tok.line, "response 里不能同时写直接改动和 if")
@@ -893,6 +896,9 @@ func (p *parser) parseDirective(b *block, place blockPlace, tok token) error {
 	case "status":
 		if place == placeRequest {
 			return parseErr(tok.line, "这条指令不能写在这里")
+		}
+		if b.status != 0 {
+			return parseErr(tok.line, "这条指令重复了")
 		}
 		if _, err := p.next(); err != nil {
 			return err
@@ -931,6 +937,9 @@ func (p *parser) parseDirective(b *block, place blockPlace, tok token) error {
 		b.headers = append(b.headers, headerOp{name: name.text, value: val, line: name.line})
 		return nil
 	case "body":
+		if b.body != nil {
+			return parseErr(tok.line, "这条指令重复了")
+		}
 		if _, err := p.next(); err != nil {
 			return err
 		}
@@ -943,6 +952,9 @@ func (p *parser) parseDirective(b *block, place blockPlace, tok token) error {
 	case "method", "path":
 		if place != placeRequest {
 			return parseErr(tok.line, "这条指令不能写在这里")
+		}
+		if (tok.text == "method" && b.method != nil) || (tok.text == "path" && b.path != nil) {
+			return parseErr(tok.line, "这条指令重复了")
 		}
 		if _, err := p.next(); err != nil {
 			return err
@@ -995,8 +1007,14 @@ func (p *parser) parseCond(inResponse bool) ([]cmp, error) {
 		if err != nil {
 			return nil, err
 		}
+		if err := p.requireOperandSpace(); err != nil {
+			return nil, err
+		}
 		op, opLine, err := p.parseOp()
 		if err != nil {
+			return nil, err
+		}
+		if err := p.requireOperandSpace(); err != nil {
 			return nil, err
 		}
 		right, _, err := p.parseOperand(inResponse)
@@ -1059,6 +1077,19 @@ func (p *parser) parseOperand(inResponse bool) (string, int, error) {
 
 // operandStop ends a condition operand. Brackets stay inside $query. and
 // $header. names. Operators, and, and ) are separate tokens after a space.
+// requireOperandSpace enforces the space on each side of a comparison.
+func (p *parser) requireOperandSpace() error {
+	if p.i >= len(p.src) {
+		return parseErr(p.line, "比较符两边要留空格")
+	}
+	switch p.src[p.i] {
+	case ' ', '\t', '\n', '\r', '\v', '\f':
+		return nil
+	default:
+		return parseErr(p.line, "比较符两边要留空格")
+	}
+}
+
 func operandStop(c byte) bool {
 	switch c {
 	case ' ', '\t', '\n', '\r', '\v', '\f',
@@ -1438,13 +1469,13 @@ func (o *ordered) MarshalJSON() ([]byte, error) {
 			if i > 0 {
 				buf.WriteByte(',')
 			}
-			kb, err := json.Marshal(f.key)
+			kb, err := marshalJSONString(f.key)
 			if err != nil {
 				return nil, err
 			}
 			buf.Write(kb)
 			buf.WriteByte(':')
-			vb, err := json.Marshal(f.val)
+			vb, err := f.val.MarshalJSON()
 			if err != nil {
 				return nil, err
 			}
@@ -1459,7 +1490,7 @@ func (o *ordered) MarshalJSON() ([]byte, error) {
 			if i > 0 {
 				buf.WriteByte(',')
 			}
-			vb, err := json.Marshal(item)
+			vb, err := item.MarshalJSON()
 			if err != nil {
 				return nil, err
 			}
@@ -1468,7 +1499,7 @@ func (o *ordered) MarshalJSON() ([]byte, error) {
 		buf.WriteByte(']')
 		return buf.Bytes(), nil
 	case ordString:
-		return json.Marshal(o.text)
+		return marshalJSONString(o.text)
 	case ordLiteral:
 		if len(o.raw) == 0 {
 			return []byte("null"), nil
@@ -1477,6 +1508,18 @@ func (o *ordered) MarshalJSON() ([]byte, error) {
 	default:
 		return nil, errors.New("mock: empty json value")
 	}
+}
+
+// marshalJSONString encodes s as a JSON string without HTML escaping.
+// & < > stay as themselves; quotes, backslashes, and controls are still escaped.
+func marshalJSONString(s string) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(s); err != nil {
+		return nil, err
+	}
+	return bytes.TrimRight(buf.Bytes(), "\n"), nil
 }
 
 func scanVars(s string, line int, inResponse, sourceBreaks bool) (*value, error) {
@@ -1604,6 +1647,9 @@ func splitMatch(hostpath string, line int) (string, string, error) {
 func validatePath(path string, line int) error {
 	if !strings.HasPrefix(path, "/") {
 		return parseErr(line, "路径必须以 / 开头")
+	}
+	if strings.Contains(path, "?") {
+		return parseErr(line, "查询串不参与匹配")
 	}
 	segs := strings.Split(path, "/")
 	seen := make(map[string]struct{})

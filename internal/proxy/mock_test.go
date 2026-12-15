@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/net/http2"
+
 	"github.com/zhangyw-cn/httpproxy/internal/capture"
 	"github.com/zhangyw-cn/httpproxy/internal/mock"
 )
@@ -421,7 +423,7 @@ func TestMockBodyLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	const want = "mock rule failed: body exceeds 1048576 bytes"
-	if resp.StatusCode != http.StatusBadGateway || !strings.HasPrefix(string(body), want) {
+	if resp.StatusCode != http.StatusBadGateway || string(body) != want+"\n" {
 		t.Fatalf("response = %d %q", resp.StatusCode, body)
 	}
 	select {
@@ -436,6 +438,97 @@ func TestMockBodyLimit(t *testing.T) {
 	}
 	if len(f.ReqBody) == 0 || len(f.ReqBody) > 1024 || !bytes.HasPrefix(payload, f.ReqBody) {
 		t.Fatalf("request body len=%d", len(f.ReqBody))
+	}
+}
+
+func TestMockHTTP2ReturnForwardAndFailure(t *testing.T) {
+	dialed := 0
+	var gotPath string
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		dialed++
+		gotPath = r.URL.RequestURI()
+		_, _ = io.WriteString(w, "up")
+	}))
+	defer upstream.Close()
+	host := upstream.Listener.Addr().String()
+
+	manager, pool := newCA(t)
+	sink := &memSink{}
+	p := startProxy(t, sink, 1024, manager)
+	proxyURL, err := url.Parse("http://" + p.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := &http.Transport{
+		Proxy:             http.ProxyURL(proxyURL),
+		TLSClientConfig:   &tls.Config{RootCAs: pool},
+		ForceAttemptHTTP2: true,
+	}
+	if err := http2.ConfigureTransport(transport); err != nil {
+		t.Fatal(err)
+	}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: 5 * time.Second}
+	get := func() (int, string) {
+		t.Helper()
+		resp, err := client.Get(upstream.URL + "/hit")
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.ProtoMajor != 2 {
+			t.Fatalf("client proto = %s", resp.Proto)
+		}
+		return resp.StatusCode, string(body)
+	}
+	waitN := func(n int) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, updated := sink.counts(); updated >= n {
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+		t.Fatalf("updated flows = %d, want %d", func() int { _, u := sink.counts(); return u }(), n)
+	}
+
+	p.SetMockProfile("本地", mustProgram(t, fmt.Sprintf("rule GET %s/hit { return { status 200; body \"mocked\"; } }\n", host)))
+	status, body := get()
+	if status != http.StatusOK || body != "mocked" || dialed != 0 {
+		t.Fatalf("return status=%d body=%q dialed=%d", status, body, dialed)
+	}
+	waitN(1)
+	f, ok := sink.last()
+	if !ok || f.HTTPVersion != "2" || f.MockProfile != "本地" || f.MockRule != "GET "+host+"/hit" {
+		t.Fatalf("return flow %+v", f)
+	}
+
+	p.SetMockProfile("本地", mustProgram(t, fmt.Sprintf("rule GET %s/hit { request { path /rewritten; } forward; }\n", host)))
+	status, body = get()
+	if status != http.StatusOK || body != "up" || dialed != 1 || gotPath != "/rewritten" {
+		t.Fatalf("forward status=%d body=%q dialed=%d path=%q", status, body, dialed, gotPath)
+	}
+	waitN(2)
+	f, _ = sink.last()
+	if f.HTTPVersion != "2" || f.MockProfile != "本地" || f.MockUpstream == nil || f.MockUpstream.Path != "/rewritten" {
+		t.Fatalf("forward flow %+v", f)
+	}
+
+	p.SetMockProfile("本地", mustProgram(t, fmt.Sprintf("rule GET %s/hit { request { path \"/%%zz\"; } forward; }\n", host)))
+	status, body = get()
+	const want = "mock rule failed: path is invalid\n"
+	if status != http.StatusBadGateway || body != want || dialed != 1 {
+		t.Fatalf("failure status=%d body=%q dialed=%d", status, body, dialed)
+	}
+	waitN(3)
+	f, _ = sink.last()
+	if f.HTTPVersion != "2" || f.Error != strings.TrimSuffix(want, "\n") || f.MockUpstream != nil {
+		t.Fatalf("failure flow %+v", f)
 	}
 }
 

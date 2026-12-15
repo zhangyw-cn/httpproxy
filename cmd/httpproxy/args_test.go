@@ -1,9 +1,14 @@
 package main
 
 import (
+	"bytes"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/zhangyw-cn/httpproxy/internal/config"
 )
 
 func TestParseArgsNil(t *testing.T) {
@@ -128,6 +133,45 @@ func TestRunRejectsBadFlagBeforeCreate(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing")
 	if code := run([]string{missing}); code != 2 {
 		t.Fatalf("missing: exit %d", code)
+	}
+}
+
+func TestRunRejectsUnparseableMockProfile(t *testing.T) {
+	workdir := t.TempDir()
+	dir, file, err := config.Open(workdir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file.MockProfile = "坏"
+	if err := os.WriteFile(filepath.Join(dir.Path(), "config.yaml"), config.MarshalYAML(file), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mocks := filepath.Join(dir.Path(), "mocks")
+	if err := os.MkdirAll(mocks, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mocks, "坏.mock"), []byte("not a rule\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	old := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = w
+	var buf bytes.Buffer
+	done := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(&buf, r)
+		close(done)
+	}()
+	code := run([]string{"-proxy", "127.0.0.1:1", "-ui", "127.0.0.1:1", workdir})
+	_ = w.Close()
+	os.Stderr = old
+	<-done
+	if code != 1 || !strings.Contains(buf.String(), "mock:") {
+		t.Fatalf("exit %d stderr %q", code, buf.String())
 	}
 }
 

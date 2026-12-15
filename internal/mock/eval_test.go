@@ -395,3 +395,88 @@ func TestBodyJSONAlias(t *testing.T) {
 		t.Fatalf("%v %s %s", err, left.Body, right.Body)
 	}
 }
+
+func TestEvalComparisonsAndJSONText(t *testing.T) {
+	star := mustParse(t, `rule * api.example.com/Ab { return { body "any"; } }`)
+	out, err := star.Eval(req("POST", "api.example.com", "/Ab"))
+	if err != nil || string(out.Body) != "any" {
+		t.Fatalf("star %v %q", err, out.Body)
+	}
+	out, err = star.Eval(req("POST", "api.example.com", "/ab"))
+	if err != nil || out.Kind != KindPass {
+		t.Fatalf("path case %v %#v", err, out)
+	}
+
+	contains := mustParse(t, `
+rule GET api.example.com/a {
+    if ($query.q contains Ab) { return { body "yes"; } }
+    else { return { body "no"; } }
+}`)
+	out, err = contains.Eval(req("GET", "api.example.com", "/a?q=Ab"))
+	if err != nil || string(out.Body) != "yes" {
+		t.Fatalf("contains %v %q", err, out.Body)
+	}
+	out, err = contains.Eval(req("GET", "api.example.com", "/a?q=ab"))
+	if err != nil || string(out.Body) != "no" {
+		t.Fatalf("contains case %v %q", err, out.Body)
+	}
+
+	neq := mustParse(t, `
+rule GET api.example.com/a {
+    if ($query.q != 1) { return { body "ne"; } }
+    else { return { body "eq"; } }
+}`)
+	out, err = neq.Eval(req("GET", "api.example.com", "/a?q=2"))
+	if err != nil || string(out.Body) != "ne" {
+		t.Fatalf("!= %v %q", err, out.Body)
+	}
+	out, err = neq.Eval(req("GET", "api.example.com", "/a?q=1"))
+	if err != nil || string(out.Body) != "eq" {
+		t.Fatalf("= %v %q", err, out.Body)
+	}
+
+	neg := mustParse(t, `rule GET api.example.com/a { if ($query.n < -1) { return { body "low"; } } else { return { body "high"; } } }`)
+	out, err = neg.Eval(req("GET", "api.example.com", "/a?n=-2"))
+	if err != nil || string(out.Body) != "low" {
+		t.Fatalf("negative %v %q", err, out.Body)
+	}
+	out, err = neg.Eval(req("GET", "api.example.com", "/a?n=-1"))
+	if err != nil || string(out.Body) != "high" {
+		t.Fatalf("boundary %v %q", err, out.Body)
+	}
+
+	bad := mustParse(t, `rule GET api.example.com/a { return { body "$query.q"; } }`)
+	_, err = bad.Eval(req("GET", "api.example.com", "/a?q=%zz"))
+	if err == nil || err.Error() != "mock rule failed: query is invalid" {
+		t.Fatalf("query %v", err)
+	}
+	plain := mustParse(t, `rule GET api.example.com/a { return { body "ok"; } }`)
+	out, err = plain.Eval(req("GET", "api.example.com", "/a?q=%zz"))
+	if err != nil || string(out.Body) != "ok" {
+		t.Fatalf("unused query %v %q", err, out.Body)
+	}
+
+	jsonBody := mustParse(t, "rule GET api.example.com/a { return { body { \"b\": \"x&y<z>\", \"a\": 1 }; } }\n")
+	out, err = jsonBody.Eval(req("GET", "api.example.com", "/a"))
+	if err != nil || string(out.Body) != `{"b":"x&y<z>","a":1}` {
+		t.Fatalf("json %v %s", err, out.Body)
+	}
+
+	fwd := mustParse(t, `
+rule POST api.example.com/a {
+    request { body "changed"; }
+    forward;
+    response { body "$body"; }
+}`)
+	in := req("POST", "api.example.com", "/a")
+	in.Body = []byte("client")
+	in.BodyKnown = true
+	out, err = fwd.Eval(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := out.ApplyResponse(200, nil, []byte("upstream"), true)
+	if err != nil || string(ch.Body) != "client" {
+		t.Fatalf("client body %v %q", err, ch.Body)
+	}
+}
