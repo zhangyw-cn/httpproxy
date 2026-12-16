@@ -260,6 +260,8 @@ request on. Enabling a profile decrypts HTTPS for hosts that appear in its
 rules, so those clients need the local CA even when capture is off. WebSocket
 is unchanged. Rules do not change the dial host. Hosts still does.
 
+The full syntax and common examples are in [docs/mock-rules.md](docs/mock-rules.md) (Chinese).
+
 ## Client sources
 
 Home lists clients aggregated by source IP, independent of capture. Each row

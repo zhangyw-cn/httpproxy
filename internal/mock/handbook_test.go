@@ -88,3 +88,14 @@ func nginxFences(t *testing.T, text string) []string {
 		text = text[j+len("\n```"):]
 	}
 }
+
+func TestReadmeLinksHandbook(t *testing.T) {
+	b, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const sentence = "The full syntax and common examples are in [docs/mock-rules.md](docs/mock-rules.md) (Chinese)."
+	if !strings.Contains(string(b), sentence) {
+		t.Fatal("README missing handbook link")
+	}
+}
